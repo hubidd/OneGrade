@@ -1,4 +1,4 @@
-const CACHE = 'karty-v1';
+const CACHE = 'karty-v2';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {
@@ -8,5 +8,5 @@ self.addEventListener('fetch', e => {
   // czytnik (duże, niezmienne pliki) z pamięci; reszta z sieci, a bez internetu z pamięci
   e.respondWith(url.pathname.includes('/vendor/')
     ? caches.match(e.request).then(hit => hit || fetch(e.request).then(put))
-    : fetch(e.request).then(put).catch(() => caches.match(e.request)));
+    : fetch(e.request.url, { cache: 'no-cache' }).then(put).catch(() => caches.match(e.request)));
 });

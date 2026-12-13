@@ -11,8 +11,8 @@ CM_FILES = {
     "nonsingles": "productList/products_nonsingles_18.json",
     "prices": "priceGuide/price_guide_18.json",
 }
-NBP = "https://api.nbp.pl/api/exchangerates/rates/a/eur/?format=json"
-CODE = re.compile(r"\((?P<code>(?:OP|ST|EB|PRB)\d{2}-\d{3}|P-\d{3})\)")
+NBP = "https://api.nbp.pl/api/exchangerates/rates/a/{}/?format=json"
+CODE = re.compile(r"(?<![A-Z0-9])(?P<code>(?:OP|ST|EB|PRB)\d{2}-\d{3}|P-\d{3})(?!\d)")
 
 def load(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -83,8 +83,10 @@ def main():
         write("prices.json", {"date": "", "rate": None, "exp": {}, "codes": {}})
         return
     files = {k: load(a.cm_dir / Path(v).name) if a.cm_dir else fetch(CM + v) for k, v in CM_FILES.items()}
-    rate = None if a.cm_dir else fetch(NBP)["rates"][0]["mid"]
+    rate = None if a.cm_dir else fetch(NBP.format("eur"))["rates"][0]["mid"]
+    usd = 3.7 if a.cm_dir else fetch(NBP.format("usd"))["rates"][0]["mid"]
     prices, skipped = build_prices(files, rate or 4.25)
+    prices["usd"] = usd
     matched = sum(map(len, prices["codes"].values()))
     print(f"Cardmarket: {matched} produktow z numerem karty, {skipped} bez numeru; "
           f"{sum(e['jp'] for e in prices['exp'].values())} dodatkow japonskich; kurs EUR {prices['rate']}")

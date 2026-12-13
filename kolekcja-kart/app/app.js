@@ -1,4 +1,4 @@
-import { CONDITIONS, DEFAULT_MULT, makeMatcher, offersFor, defaultOffer, unitValue, totals } from './logic.js';
+import { CONDITIONS, DEFAULT_MULT, makeMatcher, offersFor, defaultOffer, unitValue, totals, grading, cardKey, GRADES, isFallback, priceRange, searchCards, listSets, setPulls } from './logic.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -7,9 +7,9 @@ const LANG = { en: 'EN', jp: 'JP' };
 const KEY = 'kolekcja-kart-v1';
 const today = () => new Date().toLocaleDateString('sv');
 
-let state = { items: [], history: [], mult: { ...DEFAULT_MULT }, lang: 'en' };
+let state = { items: [], history: [], mult: { ...DEFAULT_MULT }, lang: 'en', psa: {}, fee: 229, commission: 10, minPrice: 10 };
 try { Object.assign(state, JSON.parse(localStorage.getItem(KEY)) || {}); } catch { /* pusta kolekcja */ }
-let DB, PRICES, match, tab = 'scan', query = '', sort = 'value', stream = null, worker = null, scanning = false;
+let DB, PRICES, match, tab = 'collection', query = '', sort = 'value', stream = null, worker = null, scanning = false;
 
 function save() {
   snapshot();
@@ -18,7 +18,7 @@ function save() {
 }
 function snapshot() {
   if (!PRICES?.rate) return;
-  const t = totals(state.items, PRICES, state.mult);
+  const t = totals(state.items, PRICES, state.mult, state.psa);
   const last = state.history.at(-1);
   if (!state.items.length && !last) return;
   const point = { d: today(), v: Math.round(t.value * 100) / 100, n: t.count };
@@ -32,46 +32,81 @@ const img = (code, lang, suffix) =>
 const nameOf = (code, lang) => DB.cards[code]?.[lang] || DB.cards[code]?.en || DB.cards[code]?.jp || code;
 
 /* ---------- arkusz dodawania / edycji ---------- */
-function openCard(code, lang, existing) {
+function openCard(code, lang, existing, preset) {
   const card = DB.cards[code];
   if (!card) return;
   const it = existing ? { ...existing } :
     { code, lang: card.v[lang] ? lang : Object.keys(card.v)[0], suffix: null, cond: 'NM', company: '', grade: '', qty: 1, cm: null, manual: null, paid: null };
   if (it.suffix == null) { it.suffix = card.v[it.lang][0][0]; it.cm = defaultOffer(offersFor(PRICES, code, it.lang), it.suffix); }
+  if (preset) Object.assign(it, preset);
   const dlg = $('#sheet');
+  let cur = 'pln';
+  const open = new Set();
   const draw = () => {
     const offers = offersFor(PRICES, code, it.lang);
-    const unit = unitValue(it, PRICES, state.mult);
+    const unit = unitValue(it, PRICES, state.mult, state.psa);
+    const offer = offers.find(o => o.id === it.cm);
+    const raw = offer?.p != null && PRICES.rate ? offer.p * PRICES.rate : null;
+    const offerList = offers.length ? `<div class="offers">${offers.map(o => `<label><input type="radio" name="cm" value="${o.id}" ${o.id === it.cm ? 'checked' : ''}>
+        <span>${esc(PRICES.exp[o.e]?.n || 'Dodatek ' + o.e)}${o.v ? ' · V.' + o.v : ''}</span><b>${zl(o.p == null ? null : o.p * PRICES.rate)}</b>
+        <a href="https://www.cardmarket.com/en/OnePiece/Products?idProduct=${o.id}" target="_blank" rel="noreferrer">zobacz</a></label>`).join('')}</div>`
+      : `<p class="hint">Cardmarket nie ma pozycji z numerem ${esc(code)}. <a href="https://www.cardmarket.com/en/OnePiece/Products/Search?searchString=${encodeURIComponent(code)}" target="_blank" rel="noreferrer">Sprawdź tam</a> i wpisz własną wycenę w „Szczegóły”.</p>`;
+    const range = priceRange(offers, PRICES.rate);
+    const shown = unit != null ? zl(unit * it.qty) : range && it.cm == null ? `${Math.round(range[0])}–${Math.round(range[1])} zł` : '—';
+    const note = isFallback(PRICES, code, it.lang) ? '<p class="warn">Nie znalazłem ceny dla tego języka. Poniższe pozycje są z innej wersji językowej.</p>' : '';
+    const needPick = it.cm == null && offers.length > 0;
     dlg.innerHTML = `<form method="dialog">
-      <header><div><b>${esc(nameOf(code, it.lang))}</b><small>${esc(code)}</small></div><button value="x" class="ghost">Zamknij</button></header>
-      <div class="seg">${Object.keys(card.v).map(l => `<button type="button" data-lang="${l}" class="${l === it.lang ? 'on' : ''}">${LANG[l]}</button>`).join('')}</div>
-      <h4>Która wersja?</h4>
-      <div class="variants">${card.v[it.lang].map(([s, r, p]) => `<button type="button" data-suffix="${s}" class="${s === it.suffix ? 'on' : ''}">
-        ${img(code, it.lang, s)}<small>${esc(DB.packs[p] || '')}<br>${esc(r)}${s ? ' · ' + esc(s) : ''}</small></button>`).join('')}</div>
-      <h4>Pozycja na Cardmarket (cena)</h4>
-      ${offers.length ? `<div class="offers">${offers.map(o => `<label><input type="radio" name="cm" value="${o.id}" ${o.id === it.cm ? 'checked' : ''}>
-          <span>${esc(PRICES.exp[o.e]?.n || 'Dodatek ' + o.e)}${o.v ? ' · V.' + o.v : ''}</span><b>${zl(o.p == null ? null : o.p * PRICES.rate)}</b>
-          <a href="https://www.cardmarket.com/en/OnePiece/Products?idProduct=${o.id}" target="_blank" rel="noreferrer">sprawdź</a></label>`).join('')}</div>`
-        : `<p class="hint">Brak ceny na Cardmarket dla tej karty. Możesz wpisać własną wartość niżej.</p>`}
-      <div class="grid">
-        <label>Stan<select name="cond">${CONDITIONS.map(c => `<option ${c === it.cond ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-        <label>Ilość<input name="qty" type="number" min="1" inputmode="numeric" value="${it.qty}"></label>
-        <label>Grading<select name="company">${['', 'PSA', 'BGS', 'CGC', 'Inna'].map(c => `<option value="${c}" ${c === it.company ? 'selected' : ''}>${c || 'brak'}</option>`).join('')}</select></label>
-        <label>Ocena<input name="grade" value="${esc(it.grade)}" placeholder="np. 10"></label>
-        <label>Kupiona za (zł/szt.)<input name="paid" type="number" step="0.01" min="0" inputmode="decimal" value="${it.paid ?? ''}"></label>
-        <label>Własna wycena (zł/szt.)<input name="manual" type="number" step="0.01" min="0" inputmode="decimal" value="${it.manual ?? ''}"></label>
-      </div>
-      ${it.company && it.manual == null ? '<p class="warn">Cardmarket nie podaje cen kart w gradingu. Wpisz własną wycenę, inaczej liczona jest cena zwykłej karty.</p>' : ''}
-      <p class="total">Wartość: <b>${zl(unit == null ? null : unit * it.qty)}</b></p>
+      <header><div><b>${esc(nameOf(code, it.lang))}</b><small>${esc(code)}</small></div><button value="x" class="ghost" aria-label="Zamknij">✕</button></header>
+      <div class="top">${img(code, it.lang, it.suffix)}<div>
+        <small>Wartość</small><strong>${shown}</strong>
+        <div class="seg">${Object.keys(card.v).map(l => `<button type="button" data-lang="${l}" class="${l === it.lang ? 'on' : ''}">${LANG[l]}</button>`).join('')}</div>
+        <div class="step"><button type="button" data-qty="-1">−</button><b>${it.qty}</b><button type="button" data-qty="1">+</button></div></div></div>
+      ${card.v[it.lang].length > 1 ? `<h4>Wersja</h4><div class="variants">${card.v[it.lang].map(([x, r, p]) => `<button type="button" data-suffix="${x}" class="${x === it.suffix ? 'on' : ''}">
+        ${img(code, it.lang, x)}<small>${esc(DB.packs[p] || '')}${x ? ' · ' + esc(x) : ''}</small></button>`).join('')}</div>` : ''}
+      ${note}${needPick ? `<p class="warn">Wybierz, którą kartę wycenić:</p>${offerList}` : ''}
       <button type="button" data-save class="primary">${existing ? 'Zapisz' : 'Dodaj do kolekcji'}</button>
+      <details data-d="grade" ${open.has('grade') ? 'open' : ''}><summary>Czy warto ocenić w PSA?</summary>${gradingHtml(raw)}</details>
+      <details data-d="more" ${open.has('more') ? 'open' : ''}><summary>Szczegóły (stan, grading, cena zakupu)</summary>
+        ${needPick ? '' : `<h4>Cena z Cardmarket</h4>${offerList}`}
+        <div class="grid">
+          <label>Stan<select name="cond">${CONDITIONS.map(c => `<option ${c === it.cond ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+          <label>Grading<select name="company">${['', 'PSA', 'BGS', 'CGC', 'Inna'].map(c => `<option value="${c}" ${c === it.company ? 'selected' : ''}>${c || 'brak'}</option>`).join('')}</select></label>
+          <label>Ocena<input name="grade" inputmode="decimal" value="${esc(it.grade)}" placeholder="np. 10"></label>
+          <label>Kupiona za (zł/szt.)<input name="paid" type="number" step="0.01" min="0" inputmode="decimal" value="${it.paid ?? ''}"></label>
+          <label>Własna wycena (zł/szt.)<input name="manual" type="number" step="0.01" min="0" inputmode="decimal" value="${it.manual ?? ''}"></label>
+        </div></details>
       ${existing ? '<button type="button" data-del class="danger">Usuń z kolekcji</button>' : ''}
     </form>`;
+    dlg.querySelectorAll('summary').forEach(x => x.onclick = () => { const d = x.parentElement; d.open ? open.delete(d.dataset.d) : open.add(d.dataset.d); });
+  };
+  const refreshValue = () => {
+    const unit = unitValue(it, PRICES, state.mult, state.psa);
+    dlg.querySelector('.top strong').textContent = zl(unit == null ? null : unit * it.qty);
+  };
+  const gradingHtml = raw => {
+    const saved = state.psa[cardKey(it)] || {};
+    const res = grading(raw, saved, state.fee, state.commission);
+    if (!res) return '<p class="hint">Najpierw musi być znana cena karty bez oceny.</p>';
+    const fx = cur === 'usd' ? PRICES.usd : 1;
+    const words = { yes: ['good', 'Opłaca się, nawet przy PSA 9'], risky: ['mid', 'Ryzykowne: zarobisz tylko przy PSA 10'], no: ['bad', 'Nie opłaca się'] };
+    const q = encodeURIComponent(`${code} ${card.en || ''}${it.lang === 'jp' ? ' japanese' : ''}`);
+    return `<p>Bez oceny: <b>${zl(raw)}</b> · koszt oceny: <b>${zl(state.fee)}</b></p>
+      <p>Zarobisz, jeśli po ocenie sprzedasz za więcej niż <b>${zl(res.breakEven)}</b>.</p>
+      <div class="result">${res.verdict ? `<p class="verdict ${words[res.verdict][0]}">${words[res.verdict][1]}</p>` : '<p class="hint">Wpisz cenę PSA 10 (i najlepiej 9), a dostaniesz werdykt.</p>'}</div>
+      <p><a href="https://www.pricecharting.com/search-products?type=prices&q=${q}" target="_blank" rel="noreferrer">Ceny PSA (PriceCharting)</a> ·
+        <a href="https://www.ebay.com/sch/i.html?_nkw=${q}+PSA&LH_Sold=1&LH_Complete=1" target="_blank" rel="noreferrer">Sprzedane na eBay</a></p>
+      ${PRICES.usd ? `<div class="seg"><button type="button" data-cur="pln" class="${cur === 'pln' ? 'on' : ''}">wpisuję w zł</button><button type="button" data-cur="usd" class="${cur === 'usd' ? 'on' : ''}">w dolarach</button></div>` : ''}
+      <table>${res.rows.map(r => `<tr><td>PSA ${r.g}</td><td><input data-psa="${r.g}" type="number" min="0" step="0.01" inputmode="decimal" placeholder="cena" value="${r.price == null ? '' : +(r.price / fx).toFixed(2)}"></td>
+        <td class="${r.gain > 0 ? 'good' : 'bad'}">${r.gain == null ? '' : (r.gain > 0 ? '+' : '') + zl(r.gain)}</td></tr>`).join('')}</table>
+      <p class="hint">Zysk w porównaniu ze sprzedażą bez oceny, po prowizji ${state.commission}%. Nie ma gwarancji, jaką ocenę dostanie karta.</p>`;
   };
   dlg.onclick = e => {
     const b = e.target.closest('button');
     if (!b || b.value === 'x') return;
     const d = b.dataset;
-    if (d.lang) { it.lang = d.lang; it.suffix = card.v[d.lang][0][0]; it.cm = defaultOffer(offersFor(PRICES, code, d.lang), it.suffix); draw(); }
+    if (d.qty) { it.qty = Math.max(1, it.qty + Number(d.qty)); draw(); }
+    else if (d.cur) { cur = d.cur; draw(); }
+    else if (d.lang) { it.lang = d.lang; it.suffix = card.v[d.lang][0][0]; it.cm = defaultOffer(offersFor(PRICES, code, d.lang), it.suffix); draw(); }
     else if (d.suffix != null) { it.suffix = d.suffix; it.cm = defaultOffer(offersFor(PRICES, code, it.lang), d.suffix); draw(); }
     else if ('save' in d) {
       it.qty = Math.max(1, Math.round(it.qty) || 1);
@@ -80,23 +115,40 @@ function openCard(code, lang, existing) {
         const same = state.items.find(x => ['code', 'lang', 'suffix', 'cond', 'company', 'grade', 'cm', 'manual', 'paid'].every(k => x[k] === it[k]));
         if (same) same.qty += it.qty; else state.items.push({ ...it, key: Date.now().toString(36) + Math.random().toString(36).slice(2, 6) });
       }
-      save(); dlg.close(); render();
+      save(); dlg.close(); refresh();
     } else if ('del' in d && confirm('Usunąć tę kartę z kolekcji?')) {
-      state.items = state.items.filter(x => x !== existing); save(); dlg.close(); render();
+      state.items = state.items.filter(x => x !== existing); save(); dlg.close(); refresh();
     }
   };
   dlg.onchange = e => {
     const { name, value } = e.target;
-    if (name === 'cm') it.cm = Number(value);
-    else if (name === 'qty') it.qty = Number(value) || 1;
+    const g = e.target.dataset.psa;
+    if (g) {
+      const k = cardKey(it), v = { ...state.psa[k] };
+      if (value === '') delete v[g]; else v[g] = Number(value) * (cur === 'usd' ? PRICES.usd : 1);
+      state.psa[k] = v; save(); refresh();
+      // podmieniamy tylko wyniki, żeby nie zamykać klawiatury
+      const tmp = document.createElement('div');
+      const offer = offersFor(PRICES, code, it.lang).find(o => o.id === it.cm);
+      tmp.innerHTML = gradingHtml(offer?.p != null && PRICES.rate ? offer.p * PRICES.rate : null);
+      const fresh = tmp.querySelectorAll('tr td:last-child');
+      dlg.querySelectorAll('[data-d=grade] tr td:last-child').forEach((td, i) => { td.className = fresh[i].className; td.textContent = fresh[i].textContent; });
+      dlg.querySelector('[data-d=grade] .result').innerHTML = tmp.querySelector('.result').innerHTML;
+      return refreshValue();
+    }
+    else if (name === 'cm') it.cm = Number(value);
     else if (name === 'paid' || name === 'manual') it[name] = value === '' ? null : Number(value);
     else it[name] = value;
+    if (['paid', 'manual', 'grade'].includes(name)) return refreshValue();
     draw();
   };
   draw();
   if (!dlg.open) dlg.showModal();
   dlg.scrollTop = 0;
 }
+
+// nie przerysowujemy ekranu skanera, bo zgubiłby obraz z aparatu
+const refresh = () => { if (tab !== 'scan') render(); };
 
 /* ---------- skaner ---------- */
 function stopCamera() {
@@ -110,29 +162,37 @@ async function getWorker() {
   await w.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- ', tessedit_pageseg_mode: '11' });
   return (worker = w);
 }
-// Wycina prawy dolny róg karty (tam jest numer), powiększa i poprawia kontrast.
-function corner(source, x, y, w, h, mode) {
+// Obszary, w których szukamy numeru (ułamki ramki): od dokładnego rogu po cały dół karty,
+// więc karta nie musi idealnie leżeć w ramce.
+const AREAS = [[0.45, 0.86, 0.55, 0.14], [0.35, 0.78, 0.7, 0.2], [0, 0.72, 1.05, 0.34]];
+function crop(source, x, y, w, h, [ax, ay, aw, ah], mode) {
   const c = document.createElement('canvas');
-  c.width = 1000; c.height = Math.round(1000 * (h * 0.14) / (w * 0.55));
+  c.width = aw > 0.9 ? 1400 : 1000;
+  c.height = Math.round(c.width * (h * ah) / (w * aw));
   const g = c.getContext('2d', { willReadFrequently: true });
-  g.drawImage(source, x + w * 0.45, y + h * 0.86, w * 0.55, h * 0.14, 0, 0, c.width, c.height);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(source, x + w * ax, y + h * ay, w * aw, h * ah, 0, 0, c.width, c.height);
   const data = g.getImageData(0, 0, c.width, c.height), p = data.data;
-  let sum = 0;
-  for (let i = 0; i < p.length; i += 4) sum += p[i] = 0.3 * p[i] + 0.59 * p[i + 1] + 0.11 * p[i + 2];
-  const mean = sum / (p.length / 4);
+  let lo = 255, hi = 0, sum = 0;
   for (let i = 0; i < p.length; i += 4) {
-    let v = p[i];
-    if (mode === 1) v = v > mean ? 255 : 0;
-    if (mode === 2) v = v > 170 ? 0 : 255; // biały druk na ciemnym tle
+    const v = p[i] = 0.3 * p[i] + 0.59 * p[i + 1] + 0.11 * p[i + 2];
+    sum += v; if (v < lo) lo = v; if (v > hi) hi = v;
+  }
+  const mean = sum / (p.length / 4), span = Math.max(1, hi - lo);
+  for (let i = 0; i < p.length; i += 4) {
+    let v = (p[i] - lo) * 255 / span;
+    if (mode === 1) v = p[i] > mean ? 255 : 0;
+    if (mode === 2) v = p[i] > 170 ? 0 : 255; // biały druk na ciemnym tle
     p[i] = p[i + 1] = p[i + 2] = v;
   }
   g.putImageData(data, 0, 0);
   return c;
 }
-async function readCode(source, x, y, w, h) {
+const PASSES = AREAS.flatMap(a => [0, 1, 2].map(m => [a, m]));
+async function readCode(source, x, y, w, h, passes = PASSES) {
   const ocr = await getWorker();
-  for (const mode of [0, 1, 2]) {
-    const { data } = await ocr.recognize(corner(source, x, y, w, h, mode));
+  for (const [area, mode] of passes) {
+    const { data } = await ocr.recognize(crop(source, x, y, w, h, area, mode));
     const code = match(data.text);
     if (code) return code;
   }
@@ -144,11 +204,17 @@ async function startCamera() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
   } catch {
-    status('Brak dostępu do aparatu. Użyj „Zrób zdjęcie” albo wpisz numer.');
+    status('Brak dostępu do aparatu. Zrób zdjęcie albo użyj „Szukaj”.');
     return;
   }
   const video = $('#video');
   if (!video || tab !== 'scan') return stopCamera();
+  // ciągła ostrość i lekkie zbliżenie, żeby nie trzeba było podchodzić zbyt blisko (jeśli telefon to obsługuje)
+  const track = stream.getVideoTracks()[0], caps = track.getCapabilities?.() || {};
+  const wanted = {};
+  if (caps.focusMode?.includes('continuous')) wanted.focusMode = 'continuous';
+  if (caps.zoom?.max >= 1.5) wanted.zoom = 1.5;
+  if (Object.keys(wanted).length) await track.applyConstraints({ advanced: [wanted] }).catch(() => {});
   video.srcObject = stream;
   await video.play().catch(() => {});
   $('#cam').classList.add('live');
@@ -160,16 +226,18 @@ async function scanLoop() {
   try {
     status('Ładuję czytnik…');
     await getWorker();
-    let last = null, lastAt = 0;
+    let last = null, lastAt = 0, turn = 0;
     while (stream && tab === 'scan') {
       const video = $('#video');
       if ($('#sheet').open || !video?.videoWidth || document.hidden) { await new Promise(r => setTimeout(r, 400)); continue; }
-      status('Umieść kartę w ramce');
+      status(turn > 6 ? 'Szukam… odsuń lekko telefon i unikaj odblasków' : 'Umieść kartę w ramce');
       // przeliczenie ramki z ekranu na piksele obrazu (object-fit: cover)
       const box = video.getBoundingClientRect(), frame = $('#frame').getBoundingClientRect();
       const k = Math.max(box.width / video.videoWidth, box.height / video.videoHeight);
       const ox = (box.width - video.videoWidth * k) / 2, oy = (box.height - video.videoHeight * k) / 2;
-      const code = await readCode(video, (frame.left - box.left - ox) / k, (frame.top - box.top - oy) / k, frame.width / k, frame.height / k);
+      const passes = [0, 1, 2].map(i => PASSES[(turn * 3 + i) % PASSES.length]);
+      turn++;
+      const code = await readCode(video, (frame.left - box.left - ox) / k, (frame.top - box.top - oy) / k, frame.width / k, frame.height / k, passes);
       if (code && stream && !$('#sheet').open && (code !== last || Date.now() - lastAt > 4000)) {
         navigator.vibrate?.(60);
         openCard(code, state.lang);
@@ -194,20 +262,36 @@ async function fromPhoto(file) {
       const code = await readCode(bmp, (bmp.width - w) / 2, (bmp.height - h) / 2, w, h);
       if (code) { status(''); return openCard(code, state.lang); }
     }
-    status('Nie odczytałem numeru. Spróbuj bliżej i bez odblasków albo wpisz numer.');
+    status('Nie odczytałem numeru. Spróbuj bliżej i bez odblasków albo użyj „Szukaj”.');
   } catch (err) { status('Nie udało się odczytać zdjęcia: ' + err.message); }
 }
 
 /* ---------- widoki ---------- */
+let limit = 40, setName = '';
+function setView() {
+  const { rows: all, otherLang } = setPulls(DB, PRICES, state.lang, setName);
+  // groszówki pomijamy; numery pozycji (data-pull) zostają zgodne, bo lista jest posortowana od najdroższej
+  const rows = all.filter(r => r.p != null && r.p * PRICES.rate >= state.minPrice);
+  if (all.length && !rows.length) return `<p class="hint">Nic w ${esc(setName)} nie kosztuje co najmniej ${zl(state.minPrice)}.</p>`;
+  if (!rows.length) return '<p class="hint">Cardmarket nie ma jeszcze cen dla tego dodatku.</p>';
+  const owned = new Set(state.items.filter(i => i.lang === state.lang).map(i => i.cm));
+  return `${otherLang ? '<p class="warn">Brak osobnych cen dla tego języka, pokazuję ceny drugiej wersji.</p>' : ''}
+    <p class="hint">${esc(setName)}: ${rows.length} kart od ${state.minPrice} zł w górę, od najdroższej. To nie są szanse na wylosowanie.</p>` +
+    rows.slice(0, limit).map((r, n) => `<button class="row" data-pull="${n}">${img(r.code, state.lang, r.suffix)}
+      <span><b>${esc(nameOf(r.code, state.lang))}</b><small>${r.code}${r.v ? ' · V.' + r.v : ''}${r.sure ? '' : ' · obrazek poglądowy'}${owned.has(r.id) ? ' · ✓ masz' : ''}</small></span>
+      <em>${r.p == null || !PRICES.rate ? '—' : zl(r.p * PRICES.rate)}</em></button>`).join('') +
+    (rows.length > limit ? '<button class="btn" data-more>Pokaż więcej</button>' : '');
+}
+const results = () => !query.trim() && setName ? setView() : searchResults();
 function searchResults() {
-  const q = query.trim().toLowerCase();
-  if (q.length < 2) return '<p class="hint">Wpisz numer (np. OP01-120) albo nazwę postaci.</p>';
-  const hits = Object.entries(DB.cards).filter(([code, c]) =>
-    code.toLowerCase().includes(q) || c.en?.toLowerCase().includes(q) || c.jp?.toLowerCase().includes(q)).slice(0, 60);
-  return hits.map(([code, c]) => {
-    const l = c.v[state.lang] ? state.lang : Object.keys(c.v)[0];
-    return `<button class="row" data-code="${code}">${img(code, l, c.v[l][0][0])}<span><b>${esc(c[l])}</b><small>${code} · wersji: ${c.v[l].length}</small></span></button>`;
-  }).join('') || '<p class="hint">Nic nie znaleziono.</p>';
+  const hits = searchCards(DB, query);
+  if (!hits.length) return `<p class="hint">${query.trim().length < 2 ? 'Wpisz numer, nazwę postaci albo dodatek, np. „luffy op05”.' : 'Nic nie znaleziono. Wpisz nazwę po angielsku albo sam numer.'}</p>`;
+  return `<p class="hint">Znaleziono: ${hits.length}</p>` + hits.slice(0, limit).map(code => {
+    const c = DB.cards[code], l = c.v[state.lang] ? state.lang : Object.keys(c.v)[0];
+    const r = priceRange(offersFor(PRICES, code, l), PRICES.rate);
+    return `<button class="row" data-code="${code}">${img(code, l, c.v[l][0][0])}<span><b>${esc(c[l])}</b><small>${code} · wersji: ${c.v[l].length}</small></span>
+      <em>${!r ? 'brak ceny' : r[0] === r[1] ? zl(r[0]) : 'od ' + zl(r[0])}</em></button>`;
+  }).join('') + (hits.length > limit ? '<button class="btn" data-more>Pokaż więcej</button>' : '');
 }
 function chart() {
   const h = state.history;
@@ -220,46 +304,55 @@ function chart() {
     <div class="axis"><span>${h[0].d}</span><span>${h.at(-1).d}</span></div>`;
 }
 const views = {
-  scan: () => `<div class="seg">${['en', 'jp'].map(l => `<button data-scanlang="${l}" class="${state.lang === l ? 'on' : ''}">${l === 'en' ? 'Angielskie' : 'Japońskie'}</button>`).join('')}</div>
-    <div id="cam"><video id="video" playsinline muted></video><div id="frame"><i>numer karty</i></div><button class="primary" data-start>Włącz aparat</button></div>
-    <p id="status" class="hint"></p>
-    <label class="btn">Zrób zdjęcie<input id="photo" type="file" accept="image/*" capture="environment" hidden></label>
-    <form id="manual"><input name="code" placeholder="Numer, np. OP01-120" autocapitalize="characters" autocorrect="off"><button>Otwórz</button></form>`,
-  search: () => `<input id="q" type="search" placeholder="Szukaj karty" value="${esc(query)}"><div id="results">${searchResults()}</div>`,
   collection: () => {
-    const val = i => unitValue(i, PRICES, state.mult);
+    const val = i => unitValue(i, PRICES, state.mult, state.psa);
+    const t = totals(state.items, PRICES, state.mult, state.psa);
     const items = [...state.items].sort(sort === 'code' ? (a, b) => a.code.localeCompare(b.code) : (a, b) => (val(b) ?? -1) * b.qty - (val(a) ?? -1) * a.qty);
-    return items.length ? `<select id="sort"><option value="value">Najdroższe najpierw</option><option value="code" ${sort === 'code' ? 'selected' : ''}>Po numerze</option></select>` +
-      items.map(i => `<button class="row" data-key="${i.key}">${img(i.code, i.lang, i.suffix)}<span><b>${esc(nameOf(i.code, i.lang))}</b>
-        <small>${i.code} · ${LANG[i.lang]} · ${i.company ? esc(i.company + ' ' + i.grade) : i.cond} · ×${i.qty}</small></span>
-        <em>${val(i) == null ? 'brak ceny' : zl(val(i) * i.qty)}</em></button>`).join('')
-      : '<p class="hint">Kolekcja jest pusta. Zeskanuj pierwszą kartę.</p>';
+    return `<div class="hero"><small>Moja kolekcja</small><strong>${zl(t.value)}</strong>
+        <small>Kart: ${t.count}${t.unpriced ? ` · bez ceny: ${t.unpriced}` : ''}${t.paid ? ` · zysk: ${zl(t.profit)}` : ''}</small></div>
+      ${state.history.length > 1 ? chart() : ''}
+      ${items.length ? `<div class="bar"><select id="sort"><option value="value">Najdroższe</option><option value="code" ${sort === 'code' ? 'selected' : ''}>Po numerze</option></select></div>
+        <div class="tiles">${items.map(i => `<button class="tile" data-key="${i.key}">${img(i.code, i.lang, i.suffix)}
+          <b>${val(i) == null ? '—' : zl(val(i) * i.qty)}</b>
+          <small>${i.code} ${LANG[i.lang]}${i.company ? ' · ' + esc(i.company + ' ' + i.grade) : ''}${i.qty > 1 ? ' · ×' + i.qty : ''}</small></button>`).join('')}</div>`
+        : '<p class="hint">Pusto. Naciśnij „Skanuj” na dole.</p>'}`;
   },
-  value: () => {
-    const t = totals(state.items, PRICES, state.mult);
-    return `<div class="hero"><small>Wartość kolekcji</small><strong>${zl(t.value)}</strong>
-      <small>Kart: ${t.count}${t.unpriced ? ` · bez ceny: ${t.unpriced}` : ''}${t.paid ? ` · zysk/strata: ${zl(t.profit)}` : ''}</small></div>${chart()}
-      <p class="hint">Ceny: trend Cardmarket${PRICES.date ? ' z ' + esc(PRICES.date.slice(0, 10)) : ''}, kurs NBP ${PRICES.rate ?? '—'} zł/EUR.</p>`;
-  },
-  settings: () => `<h3>Przelicznik za stan karty</h3><p class="hint">Procent ceny trend. To szacunek, zmień według uznania.</p>
-    <div class="grid">${CONDITIONS.map(c => `<label>${c} (%)<input data-mult="${c}" type="number" min="0" max="200" inputmode="numeric" value="${state.mult[c]}"></label>`).join('')}</div>
-    <h3>Kopia zapasowa</h3><p class="hint">Kolekcja jest zapisana tylko na tym telefonie. Rób kopię co jakiś czas.</p>
+  scan: () => `<div class="seg">${['en', 'jp'].map(l => `<button data-scanlang="${l}" class="${state.lang === l ? 'on' : ''}">${l === 'en' ? 'Angielskie' : 'Japońskie'}</button>`).join('')}</div>
+    <div id="cam"><video id="video" playsinline muted></video><div id="frame"></div><button class="primary" data-start>Włącz aparat</button></div>
+    <p id="status" class="hint">Umieść całą kartę w ramce</p>
+    <label class="link">Nie działa? Zrób zdjęcie<input id="photo" type="file" accept="image/*" capture="environment" hidden></label>`,
+  search: () => `<div class="seg">${['en', 'jp'].map(l => `<button data-setlang="${l}" class="${state.lang === l ? 'on' : ''}">${l === 'en' ? 'Angielskie' : 'Japońskie'}</button>`).join('')}</div>
+    <input id="q" type="search" placeholder="Numer lub nazwa, np. luffy op05" value="${esc(query)}">
+    <select id="set"><option value="">Co może wypaść z dodatku…</option>${listSets(DB, state.lang).map(l => `<option ${l === setName ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+    <div id="results">${results()}</div>`,
+  settings: () => `<h3>Grading</h3><div class="grid">
+      <label>Koszt oceny 1 karty (zł)<input data-opt="fee" type="number" min="0" inputmode="decimal" value="${state.fee}"></label>
+      <label>Prowizja przy sprzedaży (%)<input data-opt="commission" type="number" min="0" max="90" inputmode="decimal" value="${state.commission}"></label></div>
+    <h3>Lista z dodatku</h3><div class="grid"><label>Pokazuj karty od (zł)<input data-opt="minPrice" type="number" min="0" inputmode="decimal" value="${state.minPrice}"></label></div>
+    <p class="hint">229 zł to cena za kartę u jednego z polskich pośredników (wyslijdopsa.pl). Sprawdź aktualną i dolicz swoją przesyłkę.</p>
+    <h3>Przelicznik za stan karty (%)</h3>
+    <div class="grid">${CONDITIONS.map(c => `<label>${c}<input data-mult="${c}" type="number" min="0" max="200" inputmode="numeric" value="${state.mult[c]}"></label>`).join('')}</div>
+    <h3>Kopia zapasowa</h3><p class="hint">Kolekcja jest zapisana tylko na tym telefonie.</p>
     <button class="btn" data-export>Zapisz kopię do pliku</button>
-    <label class="btn">Wczytaj kopię<input id="import" type="file" accept="application/json,.json" hidden></label>`,
+    <label class="btn">Wczytaj kopię<input id="import" type="file" accept="application/json,.json" hidden></label>
+    <p class="hint">Ceny: trend Cardmarket${PRICES.date ? ' z ' + esc(PRICES.date.slice(0, 10)) : ''}, kurs NBP ${PRICES.rate ?? '—'} zł/EUR.</p>`,
 };
 function render() {
   if (tab !== 'scan') stopCamera();
-  $('#main').innerHTML = (PRICES.rate ? '' : '<p class="warn">Ceny nie są jeszcze pobrane. Uruchom akcję „Ceny i publikacja” na GitHubie.</p>') + views[tab]();
-  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  $('#main').innerHTML = (PRICES.rate ? '' : '<p class="warn">Ceny nie są jeszcze pobrane.</p>') + views[tab]();
+  document.querySelectorAll('nav button, #gear').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
 }
 
 document.addEventListener('click', e => {
   const b = e.target.closest('button');
   if (!b || b.closest('#sheet')) return;
   const d = b.dataset;
-  if (d.tab) { tab = d.tab; render(); }
-  else if (d.scanlang) { state.lang = d.scanlang; save(); stopCamera(); render(); }
+  if (d.tab) { tab = d.tab; render(); if (tab === 'scan' && !stream) startCamera(); }
+  else if (d.setlang) { state.lang = d.setlang; save(); render(); }
+  else if (d.scanlang) { state.lang = d.scanlang; save(); stopCamera(); render(); startCamera(); }
   else if ('start' in d) startCamera();
+  else if ('more' in d) { limit += 40; $('#results').innerHTML = results(); }
+  else if (d.pull) { const r = setPulls(DB, PRICES, state.lang, setName).rows[d.pull]; openCard(r.code, state.lang, undefined, { suffix: r.suffix, cm: r.id }); }
   else if (d.code) openCard(d.code, state.lang);
   else if (d.key) { const i = state.items.find(x => x.key === d.key); openCard(i.code, i.lang, i); }
   else if ('export' in d) {
@@ -269,13 +362,15 @@ document.addEventListener('click', e => {
   }
 });
 document.addEventListener('input', e => {
-  if (e.target.id === 'q') { query = e.target.value; $('#results').innerHTML = searchResults(); }
+  if (e.target.id === 'q') { query = e.target.value; limit = 40; $('#results').innerHTML = results(); }
 });
 document.addEventListener('change', async e => {
   const el = e.target;
   if (el.closest('#sheet')) return;
   if (el.id === 'photo' && el.files[0]) { await fromPhoto(el.files[0]); el.value = ''; }
+  else if (el.dataset.opt) { state[el.dataset.opt] = Math.max(0, Number(el.value) || 0); save(); }
   else if (el.id === 'sort') { sort = el.value; render(); }
+  else if (el.id === 'set') { setName = el.value; query = ''; limit = 40; render(); }
   else if (el.dataset.mult) { state.mult[el.dataset.mult] = Math.max(0, Number(el.value) || 0); save(); }
   else if (el.id === 'import' && el.files[0]) {
     try {
@@ -284,12 +379,6 @@ document.addEventListener('change', async e => {
       if (confirm('Zastąpić obecną kolekcję kopią z pliku?')) { Object.assign(state, data); save(); render(); }
     } catch { alert('To nie jest poprawna kopia kolekcji.'); }
   }
-});
-document.addEventListener('submit', e => {
-  if (e.target.id !== 'manual') return;
-  e.preventDefault();
-  const code = match(new FormData(e.target).get('code'));
-  if (code) openCard(code, state.lang); else status('Nie znam takiego numeru.');
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) { stopCamera(); if (tab === 'scan') render(); } });
 

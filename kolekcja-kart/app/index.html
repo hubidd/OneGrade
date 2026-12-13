@@ -12,9 +12,10 @@
 <title>Moje karty</title>
 </head>
 <body>
+<button id="gear" data-tab="settings" aria-label="Ustawienia">⚙︎</button>
 <main id="main"><p class="hint">Wczytuję…</p></main>
 <dialog id="sheet"></dialog>
-<nav><button data-tab="scan">Skan</button><button data-tab="search">Szukaj</button><button data-tab="collection">Kolekcja</button><button data-tab="value">Wartość</button><button data-tab="settings">Ustawienia</button></nav>
+<nav><button data-tab="collection">Kolekcja</button><button data-tab="scan" class="big">Skanuj</button><button data-tab="search">Szukaj</button></nav>
 <script src="vendor/tesseract.min.js"></script>
 <script type="module" src="app.js"></script>
 </body>
