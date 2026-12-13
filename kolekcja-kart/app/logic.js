@@ -84,6 +84,7 @@ export function defaultOffer(offers, suffix) {
 // Poprawia karty zapisane wcześniej: pewne dopasowanie wersji zastępuje starą, zgadniętą ofertę.
 export function repairItems(items, prices) {
   for (const it of items) {
+    if (it.tp) continue;
     const offers = offersFor(prices, it.code, it.lang);
     const sure = offers.find(o => o.s === it.suffix && !o.g);
     if (sure) it.cm = sure.id;
@@ -115,6 +116,16 @@ export function tcgPrice(prices, code, lang, suffix) {
   const usd = lang === 'en' ? prices.tcg?.[suffix ? `${code}_${suffix}` : code] : null;
   return usd != null && prices.usd ? usd * prices.usd : null;
 }
+export function shopPrice(prices, tp) {
+  for (const g of prices.shop || []) { const c = g.cards.find(c => c[0] === tp); if (c) return prices.usd ? c[4] * prices.usd : null; }
+  return null;
+}
+// Cena karty bez oceny (zł). Przypuszczalne dopasowanie z Cardmarket przegrywa z pewnym z TCGplayer.
+export function rawPrice(prices, offer, item) {
+  const usa = item.tp ? shopPrice(prices, item.tp) : tcgPrice(prices, item.code, item.lang, item.suffix);
+  const cm = offer?.p != null && prices.rate ? offer.p * prices.rate : null;
+  return cm != null && !(offer.g && !item.picked && usa != null) ? cm : usa;
+}
 export const hasStar = suffix => /^p/.test(suffix || '');
 
 export const GRADES = [10, 9, 8, 7];
@@ -138,7 +149,7 @@ export function unitValue(item, prices, mult, psa = {}) {
     if (v != null) return v;
   }
   const o = (prices.codes[item.code] || []).find(x => x.id === item.cm);
-  const base = o?.p != null && prices.rate ? o.p * prices.rate : tcgPrice(prices, item.code, item.lang, item.suffix);
+  const base = rawPrice(prices, o, item);
   return base == null ? null : base * (item.company ? 1 : (mult[item.cond] ?? 100) / 100);
 }
 
@@ -191,3 +202,22 @@ export function setPulls(db, prices, lang, label) {
 }
 
 export const isReprint = (label, code) => !label.replace(/-/g, '').includes(code.split('-')[0]);
+
+// Angielski ranking: każda pozycja to jeden produkt TCGplayer, więc zdjęcie i cena zawsze do siebie pasują.
+// Cenę z Cardmarket bierzemy tylko wtedy, gdy dopasowanie do tej wersji jest pewne.
+export function shopPulls(db, prices, label) {
+  if (!prices.usd || !prices.rate) return [];
+  const flat = s => s.replace(/-/g, '').toUpperCase();
+  const want = flat(label);
+  const own = new Set(cardsInSet(db, 'en', label).map(c => c.code));
+  let groups = (prices.shop || []).filter(g => g.abbr.length >= 3 && want.includes(flat(g.abbr)));
+  if (!groups.length) groups = (prices.shop || []).filter(g => {
+    const hit = new Set(g.cards.map(c => c[1]).filter(c => own.has(c))).size;
+    return hit >= 0.6 * new Set(g.cards.map(c => c[1])).size && hit >= 0.3 * own.size;
+  });
+  return groups.flatMap(g => g.cards).filter(c => db.cards[c[1]]).map(([tp, code, suffix, note, usd]) => {
+    const sure = suffix == null ? [] : (prices.codes[code] || []).filter(o => o.s === suffix && !o.g && o.p != null && !prices.exp[o.e]?.jp);
+    const cm = sure.length === 1 ? sure[0] : null;
+    return { tp, code, suffix, note, cm: cm?.id ?? null, zl: cm ? cm.p * prices.rate : usd * prices.usd, source: cm ? 'Cardmarket' : 'TCGplayer' };
+  }).sort((a, b) => b.zl - a.zl);
+}

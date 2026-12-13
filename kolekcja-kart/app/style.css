@@ -31,7 +31,7 @@ img{object-fit:cover;border-radius:6px;background:url(cardback.svg) center/cover
 body[data-tab=scan]::before{display:none}
 #cam{position:fixed;inset:0;background:radial-gradient(#241a12,#0d0a08);display:grid;place-items:center}
 #video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-#frame{position:relative;width:min(66vw,40vh);aspect-ratio:63/88;margin-bottom:14vh;border:1px solid #f0d47766;border-radius:18px;box-shadow:0 0 0 100vmax #0006;pointer-events:none}
+#frame{position:relative;width:min(66vw,34vh);aspect-ratio:63/88;margin-bottom:22vh;border:1px solid #f0d47766;border-radius:18px;box-shadow:0 0 0 100vmax #0006;pointer-events:none}
 #frame i{position:absolute;width:46px;height:46px;border:5px solid var(--acc2);filter:drop-shadow(0 0 6px var(--acc))}
 #frame i:nth-child(1){top:-8px;left:-8px;border-width:5px 0 0 5px;border-radius:22px 0 0}
 #frame i:nth-child(2){top:-8px;right:-8px;border-width:5px 5px 0 0;border-radius:0 22px 0 0}
@@ -42,8 +42,9 @@ body[data-tab=scan]::before{display:none}
 .seg.small{width:max-content;margin:8px auto}
 .seg.pill{position:absolute;top:calc(env(safe-area-inset-top) + 14px);left:50%;transform:translateX(-50%);width:max-content;margin:0}
 #torch{position:absolute;top:calc(env(safe-area-inset-top) + 16px);right:14px;background:#0f1b33cc;color:var(--acc2)}#torch.on{background:var(--acc);color:#17120a}
-.under{position:absolute;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 108px);text-align:center}
-#status{display:inline-block;margin:0 12px 8px;padding:12px 20px;background:#0f1b33dd;border:1px solid var(--line);border-radius:14px;color:var(--acc2);font-weight:600}
+.under{position:absolute;left:0;right:0;padding:0 24px;bottom:calc(env(safe-area-inset-bottom) + 100px);text-align:center}
+.under label.primary{display:block;margin:0 0 10px}.under label.link{color:var(--acc2);text-decoration:underline;font-size:14px}
+#status{display:inline-block;margin:0 0 8px;padding:8px 16px;background:#0f1b33dd;border:1px solid var(--line);border-radius:14px;color:var(--acc2);font-weight:600;font-size:14px}
 
 #set{border-color:var(--acc);text-align:center;text-align-last:center;font-weight:700;padding:14px}#q{margin-top:8px}
 .row{display:flex;gap:12px;align-items:center;width:100%;text-align:left;margin-top:8px;padding:10px 12px}
@@ -52,7 +53,8 @@ body[data-tab=scan]::before{display:none}
 .rank.r1{border-color:#dcb647}.rank.r2{border-color:#aeb6c6}.rank.r3{border-color:#b97b4f}
 .rank.r1 i{background:#dcb647;color:#17120a}.rank.r2 i{background:#c3cad8;color:#17120a}.rank.r3 i{background:#c98a5b;color:#17120a}
 
-dialog{position:fixed;width:100%;max-width:560px;max-height:93vh;margin:auto auto 0;border:1px solid #8c7436;border-bottom:0;border-radius:26px 26px 0 0;background:#0e1a31;color:var(--fg);padding:10px 16px calc(env(safe-area-inset-bottom) + 18px)}
+dialog{position:fixed;width:100%;max-width:560px;max-height:92vh;max-height:92dvh;margin:auto auto 0;border:1px solid #8c7436;border-bottom:0;border-radius:26px 26px 0 0;background:#0e1a31;color:var(--fg);padding:0;overflow:hidden}
+dialog>form{max-height:92vh;max-height:92dvh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:10px 16px calc(env(safe-area-inset-bottom) + 18px)}
 dialog::backdrop{background:#040914cc}
 .handle{display:block;width:54px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 10px}
 .close{position:absolute;top:14px;right:14px;width:40px;height:40px;border-radius:50%;padding:0;border:0}
@@ -74,3 +76,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0}td:first-child{width:
 dialog [data-save]{position:sticky;bottom:0;z-index:1;box-shadow:0 8px 0 18px #0e1a31}
 .offers img{width:34px;height:48px}.variants small b{color:var(--acc);font-size:12px}p.hint.good{color:var(--good)}
 .sources{display:block;margin-top:4px}
+.grades{display:grid;grid-template-columns:1fr 1fr;gap:8px}.grades>div,.compare div{display:block;text-align:center;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px}
+.grades b{display:block;color:var(--acc2);font-size:18px}.grades strong{display:block;font-size:19px;margin:4px 0}.grades small{display:block;color:var(--mute)}.grades small.good{color:var(--good)}.grades small.bad{color:var(--bad)}.grades .gain{display:block;font-weight:700}
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}.compare small{display:block;color:var(--mute)}.compare strong{font-size:20px;color:var(--acc2)}
+.seg button{white-space:nowrap}

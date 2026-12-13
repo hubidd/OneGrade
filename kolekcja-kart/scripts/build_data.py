@@ -81,16 +81,38 @@ def load_maps(opjson_dir=None, harbor_file=None):
 TCGCSV = "https://tcgcsv.com/tcgplayer/68/"
 
 def tcgplayer_prices(products):
-    found = {}
+    """Zwraca (ceny wersji, lista dodatków). Lista ma zdjęcie i cenę z tego samego produktu, więc nic nie zgadujemy."""
+    by_id = {pid: key for key, pid in products.items()}
+    prices, shop = {}, []
     try:
         for group in fetch(TCGCSV + "groups")["results"]:
+            gid = group["groupId"]
             time.sleep(0.15)
-            for row in fetch(f"{TCGCSV}{group['groupId']}/prices")["results"]:
+            found = {}
+            for row in fetch(f"{TCGCSV}{gid}/prices")["results"]:
                 if row.get("marketPrice"):
                     found.setdefault(row["productId"], row["marketPrice"])
+            prices.update({by_id[pid]: usd for pid, usd in found.items() if pid in by_id})
+            try:
+                time.sleep(0.15)
+                cards = []
+                for item in fetch(f"{TCGCSV}{gid}/products")["results"]:
+                    extra = {d["name"]: d["value"] for d in item.get("extendedData", [])}
+                    code = CODE.search(str(extra.get("Number", "")))
+                    pid = item["productId"]
+                    if not code or pid not in found:
+                        continue
+                    key = by_id.get(pid, "")
+                    suffix = key.partition("_")[2] if key.split("_")[0] == code["code"] else None
+                    notes = [n for n in re.findall(r"\(([^()]*)\)", item["name"]) if not CODE.search(n) and not n.isdigit()]
+                    cards.append([pid, code["code"], suffix, ", ".join(notes), found[pid]])
+                if cards:
+                    shop.append({"abbr": group.get("abbreviation") or "", "cards": cards})
+            except Exception as err:
+                print("UWAGA: brak listy kart TCGplayer dla dodatku", gid, err)
     except Exception as err:
         print("UWAGA: nie udało się pobrać cen TCGplayer:", err)
-    return {key: found[pid] for key, pid in products.items() if pid in found}
+    return prices, shop
 
 def assign_versions(by_code, exps, cards, exact):
     """Dopisuje do każdej oferty wersję (s). g=1 oznacza dopasowanie przypuszczalne (po kolejności numerów)."""
@@ -164,8 +186,9 @@ def main():
     usd = 3.7 if a.cm_dir else fetch(NBP.format("usd"))["rates"][0]["mid"]
     maps = load_maps(a.opjson, a.harbor)
     prices, skipped = build_prices(files, rate or 4.25, cards, maps)
-    prices["tcg"] = tcgplayer_prices(maps[2])
-    print(f"TCGplayer: ceny dla {len(prices['tcg'])} wersji kart")
+    prices["tcg"], prices["shop"] = tcgplayer_prices(maps[2])
+    print(f"TCGplayer: ceny dla {len(prices['tcg'])} wersji kart, "
+          f"{sum(len(g['cards']) for g in prices['shop'])} kart ze zdjęciem w {len(prices['shop'])} dodatkach")
     prices["usd"] = usd
     matched = sum(map(len, prices["codes"].values()))
     print(f"Cardmarket: {matched} produktow z numerem karty, {skipped} bez numeru; "

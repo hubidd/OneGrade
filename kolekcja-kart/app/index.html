@@ -14,7 +14,9 @@
 <body>
 <button id="gear" data-tab="settings" aria-label="Ustawienia"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8l1.4 2.6 2.9-.6.6 2.9 2.6 1.4-1.3 2.9 1.3 2.9-2.6 1.4-.6 2.9-2.9-.6-1.4 2.6-1.4-2.6-2.9.6-.6-2.9-2.6-1.4 1.3-2.9-1.3-2.9 2.6-1.4.6-2.9 2.9.6z"/></svg></button>
 <main id="main"><p class="hint">Wczytuję…</p></main>
-<dialog id="sheet"></dialog>
+<input id="photo" type="file" accept="image/*" capture="environment" hidden>
+  <input id="gallery" type="file" accept="image/*" hidden>
+  <dialog id="sheet"></dialog>
 <nav>
 <button data-tab="collection"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="5" width="11" height="15" rx="2" transform="rotate(8 14 12)"/><rect x="4" y="4" width="11" height="15" rx="2" transform="rotate(-8 9 11)"/></svg><span>Kolekcja</span></button>
 <button data-tab="scan" class="big"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V4h4M17 4h4v4M21 16v4h-4M7 20H3v-4M7 10h2l1-2h4l1 2h2v6H7z"/><circle cx="12" cy="13" r="1.8"/></svg><span>Skanuj</span></button>
