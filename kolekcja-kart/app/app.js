@@ -28,7 +28,7 @@ function snapshot() {
 const imgUrl = (code, lang, suffix) =>
     `https://wsrv.nl/?w=300&url=${lang === 'jp' ? 'www' : 'en'}.onepiece-cardgame.com/images/cardlist/card/${code}${suffix ? '_' + suffix : ''}.png`;
 const img = (code, lang, suffix) =>
-  `<img loading="lazy" referrerpolicy="no-referrer" alt="${esc(code)}" src="${imgUrl(code, lang, suffix)}" onerror="this.classList.add('noimg');this.removeAttribute('src')">`;
+  `<img loading="lazy" referrerpolicy="no-referrer" alt="" data-code-img="${esc(code)}" src="${imgUrl(code, lang, suffix)}" onerror="this.classList.add('noimg');this.removeAttribute('src')">`;
 const nameOf = (code, lang) => DB.cards[code]?.[lang] || DB.cards[code]?.en || DB.cards[code]?.jp || code;
 
 /* ---------- arkusz dodawania / edycji ---------- */
@@ -55,16 +55,17 @@ function openCard(code, lang, existing, preset) {
     const shown = unit != null ? zl(unit * it.qty) : range && it.cm == null ? `${Math.round(range[0])}–${Math.round(range[1])} zł` : '—';
     const note = isFallback(PRICES, code, it.lang) ? '<p class="warn">Nie znalazłem ceny dla tego języka. Poniższe pozycje są z innej wersji językowej.</p>' : '';
     const needPick = it.cm == null && offers.length > 0;
+    const kind = x => !x ? 'Podstawowa' : x[0] === 'r' ? 'Reprint' : 'Alternatywna';
     dlg.innerHTML = `<form method="dialog">
-      <header><div><b>${esc(nameOf(code, it.lang))}</b><small>${esc(code)}</small></div><button value="x" class="ghost" aria-label="Zamknij">✕</button></header>
-      <div class="top">${img(code, it.lang, it.suffix)}<div>
-        <small>Wartość</small><strong>${shown}</strong>
-        <div class="seg">${Object.keys(card.v).map(l => `<button type="button" data-lang="${l}" class="${l === it.lang ? 'on' : ''}">${LANG[l]}</button>`).join('')}</div>
-        <div class="step"><button type="button" data-qty="-1">−</button><b>${it.qty}</b><button type="button" data-qty="1">+</button></div></div></div>
-      ${card.v[it.lang].length > 1 ? `<h4>Wersja</h4><div class="variants">${card.v[it.lang].map(([x, r, p]) => `<button type="button" data-suffix="${x}" class="${x === it.suffix ? 'on' : ''}">
-        ${img(code, it.lang, x)}<small>${esc(DB.packs[p] || '')}${x ? ' · ' + esc(x) : ''}</small></button>`).join('')}</div>` : ''}
+      <i class="handle"></i><button value="x" class="close" aria-label="Zamknij">✕</button>
+      <div class="art">${img(code, it.lang, it.suffix)}</div>
+      <div class="title"><h2>${esc(nameOf(code, it.lang))}</h2><small>${esc(code)}</small></div>
+      <div class="seg small">${Object.keys(card.v).map(l => `<button type="button" data-lang="${l}" class="${l === it.lang ? 'on' : ''}">${LANG[l]}</button>`).join('')}</div>
+      <div class="top"><strong>${shown}</strong><small>Szacowana wartość</small></div>
+      <div class="step"><button type="button" data-qty="-1">−</button><b>${it.qty} szt.</b><button type="button" data-qty="1">+</button></div>
+      ${card.v[it.lang].length > 1 ? `<h4>Wersje karty</h4><div class="variants">${card.v[it.lang].map(([x, r, p]) => `<button type="button" data-suffix="${x}" class="${x === it.suffix ? 'on' : ''}">
+        ${img(code, it.lang, x)}<small>${kind(x)}<br>${esc(DB.packs[p] || '')}</small></button>`).join('')}</div>` : ''}
       ${note}${needPick ? `<p class="warn">Wybierz, którą kartę wycenić:</p>${offerList}` : ''}
-      <button type="button" data-save class="primary">${existing ? 'Zapisz' : 'Dodaj do kolekcji'}</button>
       <details data-d="grade" ${open.has('grade') ? 'open' : ''}><summary>Czy warto ocenić w PSA?</summary>${gradingHtml(raw)}</details>
       <details data-d="more" ${open.has('more') ? 'open' : ''}><summary>Szczegóły (stan, grading, cena zakupu)</summary>
         ${needPick ? '' : `<h4>Cena z Cardmarket</h4>${offerList}`}
@@ -75,6 +76,7 @@ function openCard(code, lang, existing, preset) {
           <label>Kupiona za (zł/szt.)<input name="paid" type="number" step="0.01" min="0" inputmode="decimal" value="${it.paid ?? ''}"></label>
           <label>Własna wycena (zł/szt.)<input name="manual" type="number" step="0.01" min="0" inputmode="decimal" value="${it.manual ?? ''}"></label>
         </div></details>
+      <button type="button" data-save class="primary">${existing ? 'Zapisz' : 'Dodaj do kolekcji'}</button>
       ${existing ? '<button type="button" data-del class="danger">Usuń z kolekcji</button>' : ''}
     </form>`;
     dlg.querySelectorAll('summary').forEach(x => x.onclick = () => { const d = x.parentElement; d.open ? open.delete(d.dataset.d) : open.add(d.dataset.d); });
@@ -218,6 +220,7 @@ async function startCamera() {
   video.srcObject = stream;
   await video.play().catch(() => {});
   $('#cam').classList.add('live');
+  if (caps.torch) $('#torch').hidden = false;
   scanLoop();
 }
 async function scanLoop() {
@@ -276,11 +279,12 @@ function setView() {
   if (!rows.length) return '<p class="hint">Cardmarket nie ma jeszcze cen dla tego dodatku.</p>';
   const owned = new Set(state.items.filter(i => i.lang === state.lang).map(i => i.cm));
   return `${otherLang ? '<p class="warn">Brak osobnych cen dla tego języka, pokazuję ceny drugiej wersji.</p>' : ''}
-    <p class="hint">${esc(setName)}: ${rows.length} kart od ${state.minPrice} zł w górę, od najdroższej. To nie są szanse na wylosowanie.</p>` +
-    rows.slice(0, limit).map((r, n) => `<button class="row" data-pull="${n}">${img(r.code, state.lang, r.suffix)}
+    <p class="hint">Ranking wg wartości · ${rows.length} kart od ${state.minPrice} zł</p>` +
+    rows.slice(0, limit).map((r, n) => `<button class="row rank r${n + 1}" data-pull="${n}"><i>${n + 1}</i>${img(r.code, state.lang, r.suffix)}
       <span><b>${esc(nameOf(r.code, state.lang))}</b><small>${r.code}${r.v ? ' · V.' + r.v : ''}${r.sure ? '' : ' · obrazek poglądowy'}${owned.has(r.id) ? ' · ✓ masz' : ''}</small></span>
-      <em>${r.p == null || !PRICES.rate ? '—' : zl(r.p * PRICES.rate)}</em></button>`).join('') +
-    (rows.length > limit ? '<button class="btn" data-more>Pokaż więcej</button>' : '');
+      <em>${zl(r.p * PRICES.rate)}</em></button>`).join('') +
+    (rows.length > limit ? '<button class="btn" data-more>Pokaż więcej</button>' : '') +
+    '<p class="hint">To ceny, a nie szanse na wylosowanie.</p>';
 }
 const results = () => !query.trim() && setName ? setView() : searchResults();
 function searchResults() {
@@ -293,37 +297,49 @@ function searchResults() {
       <em>${!r ? 'brak ceny' : r[0] === r[1] ? zl(r[0]) : 'od ' + zl(r[0])}</em></button>`;
   }).join('') + (hits.length > limit ? '<button class="btn" data-more>Pokaż więcej</button>' : '');
 }
-function chart() {
-  const h = state.history;
-  if (h.length < 2) return '<p class="hint">Wykres pojawi się po co najmniej dwóch dniach. Punkt zapisuje się, gdy otwierasz aplikację.</p>';
-  const t = h.map(p => Date.parse(p.d)), max = Math.max(...h.map(p => p.v), 1), W = 340, H = 170;
-  const x = i => 4 + (W - 8) * (t[i] - t[0]) / (t.at(-1) - t[0]), y = v => H - 4 - (H - 20) * v / max;
-  const line = h.map((p, i) => `${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Wartość kolekcji w czasie">
-    <text x="4" y="10">${zl(max)}</text><polygon points="4,${H - 4} ${line} ${W - 4},${H - 4}"/><polyline points="${line}"/></svg>
-    <div class="axis"><span>${h[0].d}</span><span>${h.at(-1).d}</span></div>`;
+const RANGES = [[7, '7 dni'], [30, '1 mies.'], [90, '3 mies.'], [365, '1 rok'], [0, 'Wszystko']];
+let range = 30;
+const since = days => days ? new Date(Date.now() - days * 864e5).toLocaleDateString('sv') : '';
+function chart(value) {
+  let h = state.history.filter(p => p.d >= since(range));
+  if (!h.length) h = [{ d: today(), v: value }];
+  if (h.length === 1) h = [h[0], h[0]];
+  const t = h.map(p => Date.parse(p.d)), max = Math.max(...h.map(p => p.v), 1), W = 340, H = 120, span = t.at(-1) - t[0];
+  const x = i => span ? 2 + (W - 10) * (t[i] - t[0]) / span : 2 + (W - 10) * i;
+  const y = v => H - 6 - (H - 22) * v / max;
+  let line = `M${x(0)} ${y(h[0].v)}`;
+  for (let i = 1; i < h.length; i++) { const m = (x(i - 1) + x(i)) / 2; line += ` C${m} ${y(h[i - 1].v)} ${m} ${y(h[i].v)} ${x(i)} ${y(h[i].v)}`; }
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Wartość kolekcji w czasie">
+    <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d8b44a" stop-opacity=".45"/><stop offset="1" stop-color="#d8b44a" stop-opacity="0"/></linearGradient></defs>
+    <path class="area" d="${line} L${x(h.length - 1)} ${H} L${x(0)} ${H}Z"/><path class="line" d="${line}"/><circle cx="${x(h.length - 1)}" cy="${y(h.at(-1).v)}" r="4.5"/></svg>
+    <div class="ranges">${RANGES.map(([d, n]) => `<button data-range="${d}" class="${d === range ? 'on' : ''}">${n}</button>`).join('')}</div>`;
 }
 const views = {
   collection: () => {
     const val = i => unitValue(i, PRICES, state.mult, state.psa);
     const t = totals(state.items, PRICES, state.mult, state.psa);
     const items = [...state.items].sort(sort === 'code' ? (a, b) => a.code.localeCompare(b.code) : (a, b) => (val(b) ?? -1) * b.qty - (val(a) ?? -1) * a.qty);
-    return `<div class="hero"><small>Moja kolekcja</small><strong>${zl(t.value)}</strong>
-        <small>Kart: ${t.count}${t.unpriced ? ` · bez ceny: ${t.unpriced}` : ''}${t.paid ? ` · zysk: ${zl(t.profit)}` : ''}</small></div>
-      ${state.history.length > 1 ? chart() : ''}
-      ${items.length ? `<div class="bar"><select id="sort"><option value="value">Najdroższe</option><option value="code" ${sort === 'code' ? 'selected' : ''}>Po numerze</option></select></div>
-        <div class="tiles">${items.map(i => `<button class="tile" data-key="${i.key}">${img(i.code, i.lang, i.suffix)}
-          <b>${val(i) == null ? '—' : zl(val(i) * i.qty)}</b>
+    const base = state.history.find(p => p.d >= since(30));
+    const diff = base ? t.value - base.v : 0;
+    return `<div class="hero"><small>✦ Moja kolekcja</small><strong>${zl(t.value)}</strong>
+        <span class="badge ${diff < 0 ? 'down' : ''}">${diff < 0 ? '▼' : '▲'} ${diff > 0 ? '+' : ''}${zl(diff)}</span> <small>(ostatnie 30 dni)</small>
+        ${t.unpriced || t.paid ? `<small class="extra">${t.unpriced ? `bez ceny: ${t.unpriced}` : ''}${t.unpriced && t.paid ? ' · ' : ''}${t.paid ? `zysk od zakupu: ${zl(t.profit)}` : ''}</small>` : ''}</div>
+      ${chart(t.value)}
+      <div class="head"><h3>Karty w kolekcji (${t.count})</h3><select id="sort"><option value="value">Najdroższe</option><option value="code" ${sort === 'code' ? 'selected' : ''}>Po numerze</option></select></div>
+      ${items.length ? `<div class="tiles boxed">${items.map(i => `<button class="tile" data-key="${i.key}">${img(i.code, i.lang, i.suffix)}
+          <span>${esc(nameOf(i.code, i.lang))}</span><b>${val(i) == null ? '—' : zl(val(i) * i.qty)}</b>
           <small>${i.code} ${LANG[i.lang]}${i.company ? ' · ' + esc(i.company + ' ' + i.grade) : ''}${i.qty > 1 ? ' · ×' + i.qty : ''}</small></button>`).join('')}</div>`
         : '<p class="hint">Pusto. Naciśnij „Skanuj” na dole.</p>'}`;
   },
-  scan: () => `<div class="seg">${['en', 'jp'].map(l => `<button data-scanlang="${l}" class="${state.lang === l ? 'on' : ''}">${l === 'en' ? 'Angielskie' : 'Japońskie'}</button>`).join('')}</div>
-    <div id="cam"><video id="video" playsinline muted></video><div id="frame"></div><button class="primary" data-start>Włącz aparat</button></div>
-    <p id="status" class="hint">Umieść całą kartę w ramce</p>
-    <label class="link">Nie działa? Zrób zdjęcie<input id="photo" type="file" accept="image/*" capture="environment" hidden></label>`,
-  search: () => `<div class="seg">${['en', 'jp'].map(l => `<button data-setlang="${l}" class="${state.lang === l ? 'on' : ''}">${l === 'en' ? 'Angielskie' : 'Japońskie'}</button>`).join('')}</div>
+  scan: () => `<div id="cam"><video id="video" playsinline muted></video><div id="frame"><i></i><i></i><i></i><i></i></div><button class="primary" data-start>Włącz aparat</button>
+      <div class="seg pill">${['en', 'jp'].map(l => `<button data-scanlang="${l}" class="${state.lang === l ? 'on' : ''}">${l === 'en' ? 'Angielskie' : 'Japońskie'}</button>`).join('')}</div>
+      <button id="torch" data-torch hidden aria-label="Latarka">⚡</button>
+      <div class="under"><p id="status">Umieść kartę w ramce</p>
+      <label class="link">Nie działa? Zrób zdjęcie<input id="photo" type="file" accept="image/*" capture="environment" hidden></label></div></div>`,
+  search: () => `<h1>✦ ${setName && !query.trim() ? 'Najcenniejsze karty' : 'Szukaj kart'}</h1>
+    <div class="seg small">${['en', 'jp'].map(l => `<button data-setlang="${l}" class="${state.lang === l ? 'on' : ''}">${l === 'en' ? 'Angielskie' : 'Japońskie'}</button>`).join('')}</div>
+    <select id="set"><option value="">Zestaw: wybierz…</option>${listSets(DB, state.lang).map(l => `<option value="${esc(l)}" ${l === setName ? 'selected' : ''}>Zestaw: ${esc(l)}</option>`).join('')}</select>
     <input id="q" type="search" placeholder="Numer lub nazwa, np. luffy op05" value="${esc(query)}">
-    <select id="set"><option value="">Co może wypaść z dodatku…</option>${listSets(DB, state.lang).map(l => `<option ${l === setName ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
     <div id="results">${results()}</div>`,
   settings: () => `<h3>Grading</h3><div class="grid">
       <label>Koszt oceny 1 karty (zł)<input data-opt="fee" type="number" min="0" inputmode="decimal" value="${state.fee}"></label>
@@ -340,6 +356,7 @@ const views = {
 function render() {
   if (tab !== 'scan') stopCamera();
   $('#main').innerHTML = (PRICES.rate ? '' : '<p class="warn">Ceny nie są jeszcze pobrane.</p>') + views[tab]();
+  document.body.dataset.tab = tab;
   document.querySelectorAll('nav button, #gear').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
 }
 
@@ -351,6 +368,8 @@ document.addEventListener('click', e => {
   else if (d.setlang) { state.lang = d.setlang; save(); render(); }
   else if (d.scanlang) { state.lang = d.scanlang; save(); stopCamera(); render(); startCamera(); }
   else if ('start' in d) startCamera();
+  else if ('torch' in d) { const on = b.classList.toggle('on'); stream?.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: on }] }).catch(() => {}); }
+  else if (d.range) { range = Number(d.range); render(); }
   else if ('more' in d) { limit += 40; $('#results').innerHTML = results(); }
   else if (d.pull) { const r = setPulls(DB, PRICES, state.lang, setName).rows[d.pull]; openCard(r.code, state.lang, undefined, { suffix: r.suffix, cm: r.id }); }
   else if (d.code) openCard(d.code, state.lang);
