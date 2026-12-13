@@ -1,5 +1,5 @@
 import { DEFAULT_MULT, makeMatcher, offersFor, defaultOffer, unitValue, totals, grading, cardKey, GRADES, isFallback, priceRange, searchCards, listSets, setPulls, repairItems, normalise, similarity, bestVersion, tcgPrice, isReprint, rawPrice, shopPulls, shopPrice } from './logic.js';
-import { findCards, loadPricing, versionsOf, pickVersion, gradePrices } from './psa.js';
+import { findSales, gradePrices, kindOf } from './psa.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -109,43 +109,34 @@ function openCard(code, lang, existing, preset, shot) {
     if (!mine.for) return `${title}<button type="button" class="btn" data-psaload>Sprawdź ceny PSA</button>`;
     if (mine.busy) return `${title}<p class="hint">Szukam cen PSA…</p>`;
     if (mine.error) return `${title}<p class="warn">${esc(mine.error)}</p><button type="button" class="btn" data-psaload>Spróbuj ponownie</button>`;
-    if (!mine.options.length) return `${title}<p class="hint">CardSight nie ma tej karty (${esc(code)}).</p>`;
-    const chooser = mine.options.length > 1 ? `<label class="hint">${mine.pick ? 'Wersja w bazie cen' : 'Wskaż tę samą wersję co na zdjęciu'}
-      <select name="psaver">${mine.pick ? '' : '<option value="">wybierz…</option>'}${mine.options.map(o => `<option value="${esc(o.id)}" ${o.id === mine.pick ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>` : '';
-    if (!mine.pick) return title + chooser;
+    if (!Object.keys(mine.prices).length) return `${title}<p class="hint">Nie znalazłem sprzedaży tej wersji z oceną PSA.</p>`;
     const found10 = mine.prices;
     const graded = Object.fromEntries(Object.entries(found10).map(([g, x]) => [g, x.usd * PRICES.usd]));
     const res = grading(raw, graded, state.fee, state.commission);
     const words = { yes: ['good', 'WARTO GRADOWAĆ'], risky: ['mid', 'WARTO TYLKO, JEŚLI DOSTANIE PSA 10'], no: ['bad', 'NIE WARTO GRADOWAĆ'] };
     const best = graded[10] == null ? null : graded[10] * (1 - state.commission / 100) - state.fee;
-    return `${title}${chooser}
+    return `${title}
       <div class="grades">${[...res.rows].sort((a, b) => b.g - a.g).map(r => `<div><b>PSA ${r.g}</b>
         <strong>${r.price == null ? 'brak sprzedaży' : zl(r.price)}</strong>
         <small>${r.price == null ? '&nbsp;' : 'sprzedaży: ' + found10[r.g].n}</small>
         <small class="gain ${r.gain > 0 ? 'good' : 'bad'}">${r.gain == null ? '&nbsp;' : (r.gain > 0 ? '+' : '') + zl(r.gain)}</small></div>`).join('')}</div>
       <div class="compare"><div><small>Bez gradingu</small><strong>${zl(raw)}</strong></div><div><small>PSA 10 po kosztach</small><strong>${zl(best)}</strong></div></div>
-      ${res.verdict ? `<p class="verdict ${words[res.verdict][0]}">${words[res.verdict][1]}</p>` : '<p class="hint">Brak sprzedaży PSA 10 z ostatniego roku, więc nie da się ocenić.</p>'}
-      <p class="hint">Mediana zakończonych aukcji z ostatniego roku (CardSight). Koszt oceny ${zl(state.fee)}, prowizja ${state.commission}%. Nie ma gwarancji, jaką ocenę dostanie karta.</p>`;
+      ${res.verdict ? `<p class="verdict ${words[res.verdict][0]}">${words[res.verdict][1]}</p>` : '<p class="hint">Brak sprzedaży PSA 10, więc nie da się ocenić.</p>'}
+      <p class="hint">Mediana zakończonych aukcji z eBay i podobnych, dopasowanych po tytule (CardSight). Może się mylić przy nietypowych wersjach. Koszt oceny ${zl(state.fee)}, prowizja ${state.commission}%. Nie ma gwarancji, jaką ocenę dostanie karta.</p>`;
   };
   const showPsa = () => { const el = $('#psa', dlg); if (el) el.innerHTML = psaHtml(rawNow()); };
   const pickKey = () => cardKey(it) + (it.tp || '');
-  async function loadPsa(chosen) {
+  async function loadPsa() {
     const want = pickKey();
-    const task = psa = { for: want, busy: !chosen, options: chosen ? psa.options : [], pick: null, prices: {} };
-    if (!chosen) showPsa();
+    const task = psa = { for: want, busy: true, prices: {} };
+    showPsa();
     try {
-      if (!chosen) {
-        task.options = versionsOf(await findCards(code, card.en || nameOf(code, it.lang), state.psaKey), it.lang);
-        const note = it.tp ? PRICES.shop?.flatMap(g => g.cards).find(c => c[0] === it.tp)?.[3] : '';
-        const alt = /^p/.test(it.suffix || '') || /alternate|manga|parallel|\bSP\b/i.test(note || '');
-        const saved = state.psaPick?.[want];
-        chosen = task.options.some(o => o.id === saved) ? saved : pickVersion(task.options, alt, note);
-      }
-      if (chosen) {
-        const [cardId, parallel] = chosen.split('|');
-        task.prices = gradePrices(await loadPricing(cardId, state.psaKey), parallel);
-        task.pick = chosen;
-      }
+      // która to wersja: z nazwy pozycji w sklepie (alt art, manga, SP), a bez niej z oznaczenia _p
+      const shop = PRICES.shop?.flatMap(g => g.cards) || [];
+      const entry = it.tp ? shop.find(c => c[0] === it.tp) : shop.find(c => c[1] === code && c[2] === it.suffix);
+      let kind = kindOf(it.lang === 'en' ? entry?.[3] || '' : '');
+      if (kind === 'base' && /^p/.test(it.suffix || '')) kind = 'alt';
+      task.prices = gradePrices(await findSales(code, state.psaKey), code, it.lang, kind);
     } catch (err) { task.error = err.message; }
     task.busy = false;
     if (psa === task && dlg.open && pickKey() === want) showPsa();
@@ -172,10 +163,6 @@ function openCard(code, lang, existing, preset, shot) {
   };
   dlg.onchange = e => {
     const { name, value } = e.target;
-    if (name === 'psaver') {
-      if (value) { (state.psaPick ||= {})[pickKey()] = value; save(); loadPsa(value); }
-      return;
-    }
     if (name === 'cm') {
       touched = true; found = false; it.cm = Number(value); it.picked = true;
       const picked = offersFor(PRICES, code, it.lang).find(o => o.id === it.cm);
