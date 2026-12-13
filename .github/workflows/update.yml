@@ -1,0 +1,27 @@
+name: Ceny i publikacja
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: git clone --depth 1 https://github.com/buhbbl/punk-records.git "$RUNNER_TEMP/records"
+      - run: python3 kolekcja-kart/scripts/build_data.py --records "$RUNNER_TEMP/records"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: kolekcja-kart/app
+      - id: deploy
+        uses: actions/deploy-pages@v4
