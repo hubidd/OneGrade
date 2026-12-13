@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Moje karty">
+<meta name="theme-color" content="#0f1420">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+<title>Moje karty</title>
+</head>
+<body>
+<button id="gear" data-tab="settings" aria-label="Ustawienia">⚙︎</button>
+<main id="main"><p class="hint">Wczytuję…</p></main>
+<dialog id="sheet"></dialog>
+<nav><button data-tab="collection">Kolekcja</button><button data-tab="scan" class="big">Skanuj</button><button data-tab="search">Szukaj</button></nav>
+<script src="vendor/tesseract.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
