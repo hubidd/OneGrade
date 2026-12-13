@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Buduje app/data/cards.json (spis kart) i app/data/prices.json (ceny Cardmarket + kurs NBP).
 Uzycie: build_data.py --records <katalog punk-records> [--cm-dir <katalog z plikami Cardmarket>] [--skip-prices]"""
-import argparse, json, re, sys, urllib.request
+import argparse, json, re, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "app" / "data"
@@ -18,7 +18,7 @@ def load(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 def fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "kolekcja-kart (prywatny uzytek)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "KolekcjaKart/1.0"})
     with urllib.request.urlopen(req, timeout=120) as r:
         return json.load(r)
 
@@ -40,12 +40,84 @@ def build_cards(records):
             variants.sort()
     return {"packs": packs, "cards": cards}
 
-def build_prices(files, rate):
+# Zbiory, które mówią, który produkt Cardmarket to która wersja karty (jak w nazwie obrazka: _p1, _r1).
+OPJSON = "https://github.com/ArthurG-data/opjson.git"            # dane na licencji CC BY 4.0, angielskie i japońskie
+HARBOR = "https://raw.githubusercontent.com/mattin89/tcg-harbor/main/src/data/generated/onepiece-market-v10.json"  # dopasowane po obrazkach, angielskie
+
+def load_maps(opjson_dir=None, harbor_file=None):
+    exact, exps, tcg = {}, {}, {}
+    try:
+        if not opjson_dir:
+            opjson_dir = Path(tempfile.mkdtemp()) / "opjson"
+            subprocess.run(["git", "clone", "-q", "--depth", "1", OPJSON, str(opjson_dir)], check=True)
+        for e, info in load(opjson_dir / "mappings" / "cardmarket_expansions.json")["expansions"].items():
+            exps[str(e)] = {"set": info.get("set"), "jp": info.get("language") == "ja", "n": info.get("name")}
+        for f in (opjson_dir / "data" / "cards").glob("*.json"):
+            for card in load(f)["cards"]:
+                for p in card["printings"]:
+                    pid = (p.get("identifiers") or {}).get("cardmarketProductId")
+                    key, _, lang = p["id"].partition("~")
+                    code, _, suffix = key.partition("_")
+                    shop = (p.get("identifiers") or {}).get("tcgplayerProductIds")
+                    if shop and lang == "" and code == card["number"]:
+                        tcg[key] = shop[0]
+                    if pid and code == card["number"] and lang in ("", "ja"):
+                        exact[pid] = (code, suffix)
+    except Exception as err:
+        print("UWAGA: nie udało się wczytać opjson:", err)
+    try:
+        data = load(harbor_file) if harbor_file else fetch(HARBOR)
+        for a in data["assets"]:
+            pid, number, printing = a.get("cardmarketProductId"), a.get("number"), str(a.get("sourcePrintingId") or "")
+            if a.get("kind") == "card" and pid and number and re.fullmatch(re.escape(number) + r"(_[pr]\d+)?", printing):
+                exact[pid] = (number, printing.partition("_")[2])   # pewniejsze, bo sprawdzone po obrazku
+                if a.get("tcgplayerProductId"):
+                    tcg[printing] = a["tcgplayerProductId"]
+    except Exception as err:
+        print("UWAGA: nie udało się wczytać tcg-harbor:", err)
+    return exact, exps, tcg
+
+# Drugie źródło cen: TCGplayer (rynek USA, tylko karty angielskie) przez darmową kopię tcgcsv.com.
+TCGCSV = "https://tcgcsv.com/tcgplayer/68/"
+
+def tcgplayer_prices(products):
+    found = {}
+    try:
+        for group in fetch(TCGCSV + "groups")["results"]:
+            time.sleep(0.15)
+            for row in fetch(f"{TCGCSV}{group['groupId']}/prices")["results"]:
+                if row.get("marketPrice"):
+                    found.setdefault(row["productId"], row["marketPrice"])
+    except Exception as err:
+        print("UWAGA: nie udało się pobrać cen TCGplayer:", err)
+    return {key: found[pid] for key, pid in products.items() if pid in found}
+
+def assign_versions(by_code, exps, cards, exact):
+    """Dopisuje do każdej oferty wersję (s). g=1 oznacza dopasowanie przypuszczalne (po kolejności numerów)."""
+    for code, items in by_code.items():
+        for o in items:
+            if o["id"] in exact and exact[o["id"]][0] == code:
+                o["s"] = exact[o["id"]][1]
+        for e in {o["e"] for o in items}:
+            info = exps.get(e) or {}
+            free = sorted((o for o in items if o["e"] == e and "s" not in o), key=lambda o: o["id"])
+            if not free or not info.get("set"):
+                continue
+            lang = "jp" if info.get("jp") else "en"
+            taken = {o.get("s") for o in items if o["e"] == e}
+            variants = sorted(v[0] for v in cards["cards"].get(code, {}).get("v", {}).get(lang, [])
+                              if info["set"].replace("-", "") in cards["packs"].get(v[2], "").replace("-", "") and v[0] not in taken)
+            if len(variants) == len(free):
+                for o, suffix in zip(free, variants):
+                    o["s"], o["g"] = suffix, 1
+
+def build_prices(files, rate, cards, maps):
     guide = {g["idProduct"]: g for g in files["prices"]["priceGuides"]}
     exps = {}
     for p in files["nonsingles"]["products"]:
         e = exps.setdefault(str(p.get("idExpansion")), {"names": []})
         e["names"].append(p["name"])
+    exact, known, _ = maps
     for e in exps.values():
         names = e.pop("names")
         e["jp"] = any(re.search(r"japanese|non-english", n, re.I) for n in names)
@@ -62,6 +134,9 @@ def build_prices(files, rate):
         v = re.search(r"\(V\.(\d+)\)", p["name"])
         by_code.setdefault(m["code"], []).append(
             {"id": p["idProduct"], "e": str(p.get("idExpansion")), "v": int(v[1]) if v else 0, "p": price})
+    for key, info in known.items():
+        exps[key] = {"jp": info["jp"], "n": info["n"] or exps.get(key, {}).get("n") or key, "set": info["set"]}
+    assign_versions(by_code, exps, cards, exact)
     for items in by_code.values():
         items.sort(key=lambda x: (x["e"], x["v"], x["id"]))
     return {"date": files["prices"].get("createdAt", ""), "rate": rate, "exp": exps, "codes": by_code}, skipped
@@ -75,6 +150,8 @@ def main():
     ap.add_argument("--records", type=Path, required=True)
     ap.add_argument("--cm-dir", type=Path)
     ap.add_argument("--skip-prices", action="store_true")
+    ap.add_argument("--opjson", type=Path)
+    ap.add_argument("--harbor", type=Path)
     a = ap.parse_args()
     cards = build_cards(a.records)
     write("cards.json", cards)
@@ -85,11 +162,18 @@ def main():
     files = {k: load(a.cm_dir / Path(v).name) if a.cm_dir else fetch(CM + v) for k, v in CM_FILES.items()}
     rate = None if a.cm_dir else fetch(NBP.format("eur"))["rates"][0]["mid"]
     usd = 3.7 if a.cm_dir else fetch(NBP.format("usd"))["rates"][0]["mid"]
-    prices, skipped = build_prices(files, rate or 4.25)
+    maps = load_maps(a.opjson, a.harbor)
+    prices, skipped = build_prices(files, rate or 4.25, cards, maps)
+    prices["tcg"] = tcgplayer_prices(maps[2])
+    print(f"TCGplayer: ceny dla {len(prices['tcg'])} wersji kart")
     prices["usd"] = usd
     matched = sum(map(len, prices["codes"].values()))
     print(f"Cardmarket: {matched} produktow z numerem karty, {skipped} bez numeru; "
           f"{sum(e['jp'] for e in prices['exp'].values())} dodatkow japonskich; kurs EUR {prices['rate']}")
+    offers = [o for items in prices["codes"].values() for o in items]
+    print(f"Wersje kart: {sum('s' in o and not o.get('g') for o in offers)} pewnych, "
+          f"{sum(bool(o.get('g')) for o in offers)} przypuszczalnych, {sum('s' not in o for o in offers)} nieznanych; "
+          f"z ceną: {sum(o['p'] is not None for o in offers)}")
     if not matched:
         print("Przykladowe nazwy:", [p["name"] for p in files["singles"]["products"][:10]])
         sys.exit("BLAD: zadna nazwa z Cardmarket nie pasuje do numeru karty (zmienil sie format?)")

@@ -71,13 +71,51 @@ export function searchCards(db, query) {
   }).map(([code]) => code).sort((a, b) => (plain(b) === words.join('')) - (plain(a) === words.join('')) || a.localeCompare(b));
 }
 
-// Automatyczny wybór tylko wtedy, gdy nie ma wątpliwości albo to wersja podstawowa.
+// Wybór oferty dla konkretnej wersji karty (o.s = wersja, o.g = dopasowanie przypuszczalne).
 export function defaultOffer(offers, suffix) {
-  if (offers.length === 1) return offers[0].id;
+  const exact = offers.filter(o => o.s === suffix).sort((a, b) => (a.g || 0) - (b.g || 0) || a.id - b.id);
+  if (exact.length) return exact[0].id;
+  const free = offers.filter(o => o.s === undefined);
+  if (offers.length === 1 && free.length === 1) return free[0].id;
   if (suffix) return null;
-  const priced = offers.filter(o => o.p != null).sort((a, b) => a.p - b.p);
-  return priced[0]?.id ?? null;
+  return free.filter(o => o.p != null).sort((a, b) => a.p - b.p)[0]?.id ?? null;
 }
+
+// Poprawia karty zapisane wcześniej: pewne dopasowanie wersji zastępuje starą, zgadniętą ofertę.
+export function repairItems(items, prices) {
+  for (const it of items) {
+    const offers = offersFor(prices, it.code, it.lang);
+    const sure = offers.find(o => o.s === it.suffix && !o.g);
+    if (sure) it.cm = sure.id;
+    else if (it.cm == null || !(prices.codes[it.code] || []).some(o => o.id === it.cm)) it.cm = defaultOffer(offers, it.suffix);
+  }
+}
+
+// Podobieństwo dwóch obrazków (1 = identyczne), na wektorach po normalizacji.
+export function normalise(rgba) {
+  const out = [];
+  for (let ch = 0; ch < 3; ch++) {
+    const v = [];
+    for (let i = ch; i < rgba.length; i += 4) v.push(rgba[i]);
+    const mean = v.reduce((a, b) => a + b, 0) / v.length;
+    const len = Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0)) || 1;
+    out.push(...v.map(x => (x - mean) / len / Math.sqrt(3)));
+  }
+  return out;
+}
+export const similarity = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0);
+// Wskazuje wersję tylko wtedy, gdy wyraźnie wygrywa z pozostałymi.
+export function bestVersion(scores) {
+  const [first, second] = [...scores].sort((a, b) => b.score - a.score);
+  return first && first.score > 0.45 && (!second || first.score - second.score > 0.06) ? first.suffix : null;
+}
+
+// Cena z TCGplayer (USD) w złotówkach; tylko dla kart angielskich.
+export function tcgPrice(prices, code, lang, suffix) {
+  const usd = lang === 'en' ? prices.tcg?.[suffix ? `${code}_${suffix}` : code] : null;
+  return usd != null && prices.usd ? usd * prices.usd : null;
+}
+export const hasStar = suffix => /^p/.test(suffix || '');
 
 export const GRADES = [10, 9, 8, 7];
 export const cardKey = i => `${i.code}|${i.lang}|${i.suffix || ''}`;
@@ -100,8 +138,8 @@ export function unitValue(item, prices, mult, psa = {}) {
     if (v != null) return v;
   }
   const o = (prices.codes[item.code] || []).find(x => x.id === item.cm);
-  if (!o || o.p == null || !prices.rate) return null;
-  return o.p * prices.rate * (item.company ? 1 : (mult[item.cond] ?? 100) / 100);
+  const base = o?.p != null && prices.rate ? o.p * prices.rate : tcgPrice(prices, item.code, item.lang, item.suffix);
+  return base == null ? null : base * (item.company ? 1 : (mult[item.cond] ?? 100) / 100);
 }
 
 export function totals(items, prices, mult, psa = {}) {
@@ -123,19 +161,33 @@ export function setPulls(db, prices, lang, label) {
   for (const [code, offers] of Object.entries(prices.codes))
     for (const o of offers) (byExp[o.e] ||= []).push({ ...o, code });
   // Dodatek Cardmarket należy do zestawu, gdy większość jego kart jest z tego zestawu i pokrywa sporą jego część.
-  const matching = Object.entries(byExp).filter(([, items]) => {
+  const want = label.replace(/-/g, '');
+  const matching = Object.entries(byExp).filter(([e, items]) => {
+    const set = prices.exp[e]?.set;
+    if (set) return want.includes(set.replace(/-/g, ''));
+    // Dodatek spoza spisu: należy do zestawu, gdy większość jego kart jest z tego zestawu.
     const codes = [...new Set(items.map(i => i.code))], common = codes.filter(c => inSet.has(c)).length;
     return common / codes.length >= 0.6 && common / inSet.size >= 0.3;
   });
   const own = matching.filter(([e]) => !prices.exp[e] || prices.exp[e].jp === (lang === 'jp'));
   const items = (own.length ? own : matching).flatMap(([, list]) => list);
-  const rows = items.map(o => {
-    // Obrazek wersji da się dopasować tylko, gdy po obu stronach jest tyle samo wersji (V.1, V.2…).
-    const variants = (db.cards[o.code]?.v[lang] || []).filter(v => db.packs[v[2]] === label);
-    const same = items.filter(x => x.code === o.code && x.e === o.e).sort((a, b) => a.v - b.v || a.id - b.id);
-    const sure = variants.length === same.length;
-    const suffix = sure ? variants[same.findIndex(x => x.id === o.id)][0] : (variants[0] || db.cards[o.code]?.v[lang]?.[0] || [''])[0];
-    return { code: o.code, id: o.id, v: o.v, p: o.p, suffix, sure: sure || same.length === 1 && !o.v };
-  }).filter(r => db.cards[r.code]);
+  const rows = items.map(o => ({
+    code: o.code, id: o.id, v: o.v, p: o.p,
+    suffix: o.s ?? (db.cards[o.code]?.v[lang]?.[0] || [''])[0],
+    sure: o.s !== undefined && !o.g,
+  })).filter(r => db.cards[r.code]);
+  // Wersje, których Cardmarket nie ma albo nie wycenia, uzupełniamy cenami z TCGplayer.
+  for (const { code } of cardsInSet(db, lang, label)) {
+    for (const [suffix, , pack] of db.cards[code].v[lang]) {
+      const zl = tcgPrice(prices, code, lang, suffix);
+      if (db.packs[pack] !== label || zl == null || !prices.rate) continue;
+      const have = rows.find(r => r.code === code && r.suffix === suffix);
+      const extra = { p: zl / prices.rate, source: 'TCGplayer' };
+      if (!have) rows.push({ code, id: null, v: 0, suffix, sure: true, ...extra });
+      else if (have.p == null) Object.assign(have, extra);
+    }
+  }
   return { rows: rows.sort((a, b) => (b.p ?? -1) - (a.p ?? -1)), otherLang: !own.length && matching.length > 0 };
 }
+
+export const isReprint = (label, code) => !label.replace(/-/g, '').includes(code.split('-')[0]);

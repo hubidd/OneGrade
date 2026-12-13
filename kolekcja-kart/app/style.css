@@ -72,3 +72,5 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0}td:first-child{width:
 .good{color:var(--good)}.bad{color:var(--bad)}.mid{color:var(--acc)}.verdict{font-size:18px;font-weight:700;text-align:center}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}.grid label{font-size:13px;color:var(--mute)}
 dialog [data-save]{position:sticky;bottom:0;z-index:1;box-shadow:0 8px 0 18px #0e1a31}
+.offers img{width:34px;height:48px}.variants small b{color:var(--acc);font-size:12px}p.hint.good{color:var(--good)}
+.sources{display:block;margin-top:4px}

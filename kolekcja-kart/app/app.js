@@ -1,4 +1,4 @@
-import { CONDITIONS, DEFAULT_MULT, makeMatcher, offersFor, defaultOffer, unitValue, totals, grading, cardKey, GRADES, isFallback, priceRange, searchCards, listSets, setPulls } from './logic.js';
+import { CONDITIONS, DEFAULT_MULT, makeMatcher, offersFor, defaultOffer, unitValue, totals, grading, cardKey, GRADES, isFallback, priceRange, searchCards, listSets, setPulls, repairItems, normalise, similarity, bestVersion, tcgPrice, hasStar, isReprint } from './logic.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -32,7 +32,7 @@ const img = (code, lang, suffix) =>
 const nameOf = (code, lang) => DB.cards[code]?.[lang] || DB.cards[code]?.en || DB.cards[code]?.jp || code;
 
 /* ---------- arkusz dodawania / edycji ---------- */
-function openCard(code, lang, existing, preset) {
+function openCard(code, lang, existing, preset, shot) {
   const card = DB.cards[code];
   if (!card) return;
   const it = existing ? { ...existing } :
@@ -40,14 +40,14 @@ function openCard(code, lang, existing, preset) {
   if (it.suffix == null) { it.suffix = card.v[it.lang][0][0]; it.cm = defaultOffer(offersFor(PRICES, code, it.lang), it.suffix); }
   if (preset) Object.assign(it, preset);
   const dlg = $('#sheet');
-  let cur = 'pln';
+  let cur = 'pln', found = false, touched = false, star = null, scores = null;
   const open = new Set();
   const draw = () => {
     const offers = offersFor(PRICES, code, it.lang);
     const unit = unitValue(it, PRICES, state.mult, state.psa);
     const offer = offers.find(o => o.id === it.cm);
     const raw = offer?.p != null && PRICES.rate ? offer.p * PRICES.rate : null;
-    const offerList = offers.length ? `<div class="offers">${offers.map(o => `<label><input type="radio" name="cm" value="${o.id}" ${o.id === it.cm ? 'checked' : ''}>
+    const offerList = offers.length ? `<div class="offers">${offers.map(o => `<label><input type="radio" name="cm" value="${o.id}" ${o.id === it.cm ? 'checked' : ''}>${o.s === undefined ? '' : img(code, it.lang, o.s)}
         <span>${esc(PRICES.exp[o.e]?.n || 'Dodatek ' + o.e)}${o.v ? ' · V.' + o.v : ''}</span><b>${zl(o.p == null ? null : o.p * PRICES.rate)}</b>
         <a href="https://www.cardmarket.com/en/OnePiece/Products?idProduct=${o.id}" target="_blank" rel="noreferrer">zobacz</a></label>`).join('')}</div>`
       : `<p class="hint">Cardmarket nie ma pozycji z numerem ${esc(code)}. <a href="https://www.cardmarket.com/en/OnePiece/Products/Search?searchString=${encodeURIComponent(code)}" target="_blank" rel="noreferrer">Sprawdź tam</a> i wpisz własną wycenę w „Szczegóły”.</p>`;
@@ -55,16 +55,23 @@ function openCard(code, lang, existing, preset) {
     const shown = unit != null ? zl(unit * it.qty) : range && it.cm == null ? `${Math.round(range[0])}–${Math.round(range[1])} zł` : '—';
     const note = isFallback(PRICES, code, it.lang) ? '<p class="warn">Nie znalazłem ceny dla tego języka. Poniższe pozycje są z innej wersji językowej.</p>' : '';
     const needPick = it.cm == null && offers.length > 0;
+    const priceOf = (list, x) => { const o = list.find(y => y.id === defaultOffer(list, x)); const v = o?.p != null && PRICES.rate ? o.p * PRICES.rate : tcgPrice(PRICES, code, it.lang, x); return v == null ? '—' : Math.round(v) + ' zł'; };
+    const askStar = card.v[it.lang].some(v => hasStar(v[0])) && card.v[it.lang].some(v => !hasStar(v[0]));
+    const versions = card.v[it.lang].filter(v => star == null || hasStar(v[0]) === star);
+    const usa = tcgPrice(PRICES, code, it.lang, it.suffix);
     const kind = x => !x ? 'Podstawowa' : x[0] === 'r' ? 'Reprint' : 'Alternatywna';
     dlg.innerHTML = `<form method="dialog">
       <i class="handle"></i><button value="x" class="close" aria-label="Zamknij">✕</button>
       <div class="art">${img(code, it.lang, it.suffix)}</div>
       <div class="title"><h2>${esc(nameOf(code, it.lang))}</h2><small>${esc(code)}</small></div>
       <div class="seg small">${Object.keys(card.v).map(l => `<button type="button" data-lang="${l}" class="${l === it.lang ? 'on' : ''}">${LANG[l]}</button>`).join('')}</div>
-      <div class="top"><strong>${shown}</strong><small>Szacowana wartość</small></div>
+      <div class="top"><strong>${shown}</strong><small>Szacowana wartość${offer?.p == null && usa != null ? ' (cena z TCGplayer, USA)' : ''}</small>
+        <small class="sources">${usa != null ? `TCGplayer: ${zl(usa)} · ` : ''}<a href="https://onepiece.limitlesstcg.com/cards/${esc(code)}" target="_blank" rel="noreferrer">porównaj na Limitless</a></small></div>
       <div class="step"><button type="button" data-qty="-1">−</button><b>${it.qty} szt.</b><button type="button" data-qty="1">+</button></div>
-      ${card.v[it.lang].length > 1 ? `<h4>Wersje karty</h4><div class="variants">${card.v[it.lang].map(([x, r, p]) => `<button type="button" data-suffix="${x}" class="${x === it.suffix ? 'on' : ''}">
-        ${img(code, it.lang, x)}<small>${kind(x)}<br>${esc(DB.packs[p] || '')}</small></button>`).join('')}</div>` : ''}
+      ${askStar ? `<h4>Jest ★ przy rzadkości (R, SR, L…)?</h4><div class="seg">${[[false, 'Nie ma'], [true, 'Jest ★']].map(([v, n]) => `<button type="button" data-star="${v}" class="${star === v ? 'on' : ''}">${n}</button>`).join('')}</div>` : ''}
+      ${card.v[it.lang].length > 1 ? `<h4>Wersje karty</h4><div class="variants">${versions.map(([x, r, p]) => `<button type="button" data-suffix="${x}" class="${x === it.suffix ? 'on' : ''}">
+        ${img(code, it.lang, x)}<small>${kind(x)}<br>${esc(DB.packs[p] || '')}<br><b>${priceOf(offers, x)}</b></small></button>`).join('')}</div>` : ''}
+      ${found ? '<p class="hint good">Wersja rozpoznana ze zdjęcia. Sprawdź, czy się zgadza.</p>' : ''}${offer?.g ? '<p class="warn">Dopasowanie ceny do tej wersji jest przypuszczalne. Sprawdź w „Szczegóły”.</p>' : ''}
       ${note}${needPick ? `<p class="warn">Wybierz, którą kartę wycenić:</p>${offerList}` : ''}
       <details data-d="grade" ${open.has('grade') ? 'open' : ''}><summary>Czy warto ocenić w PSA?</summary>${gradingHtml(raw)}</details>
       <details data-d="more" ${open.has('more') ? 'open' : ''}><summary>Szczegóły (stan, grading, cena zakupu)</summary>
@@ -108,8 +115,15 @@ function openCard(code, lang, existing, preset) {
     const d = b.dataset;
     if (d.qty) { it.qty = Math.max(1, it.qty + Number(d.qty)); draw(); }
     else if (d.cur) { cur = d.cur; draw(); }
-    else if (d.lang) { it.lang = d.lang; it.suffix = card.v[d.lang][0][0]; it.cm = defaultOffer(offersFor(PRICES, code, d.lang), it.suffix); draw(); }
-    else if (d.suffix != null) { it.suffix = d.suffix; it.cm = defaultOffer(offersFor(PRICES, code, it.lang), d.suffix); draw(); }
+    else if (d.star) {
+      star = d.star === 'true'; touched = true; found = false;
+      const list = card.v[it.lang].map(v => v[0]).filter(x => hasStar(x) === star);
+      // wśród pasujących wersji bierzemy tę najbardziej podobną do zdjęcia
+      const best = scores?.filter(s => list.includes(s.suffix)).sort((a, b) => b.score - a.score)[0];
+      it.suffix = !star && list.includes('') ? '' : best?.suffix ?? list[0]; it.cm = defaultOffer(offersFor(PRICES, code, it.lang), it.suffix); draw();
+    }
+    else if (d.lang) { star = null; scores = null; touched = true; found = false; it.lang = d.lang; it.suffix = card.v[d.lang][0][0]; it.cm = defaultOffer(offersFor(PRICES, code, d.lang), it.suffix); draw(); }
+    else if (d.suffix != null) { touched = true; found = false; it.suffix = d.suffix; it.cm = defaultOffer(offersFor(PRICES, code, it.lang), d.suffix); draw(); }
     else if ('save' in d) {
       it.qty = Math.max(1, Math.round(it.qty) || 1);
       if (existing) Object.assign(existing, it);
@@ -138,7 +152,11 @@ function openCard(code, lang, existing, preset) {
       dlg.querySelector('[data-d=grade] .result').innerHTML = tmp.querySelector('.result').innerHTML;
       return refreshValue();
     }
-    else if (name === 'cm') it.cm = Number(value);
+    else if (name === 'cm') {
+      touched = true; found = false; it.cm = Number(value);
+      const picked = offersFor(PRICES, code, it.lang).find(o => o.id === it.cm);
+      if (picked?.s !== undefined && card.v[it.lang].some(v => v[0] === picked.s)) it.suffix = picked.s;
+    }
     else if (name === 'paid' || name === 'manual') it[name] = value === '' ? null : Number(value);
     else it[name] = value;
     if (['paid', 'manual', 'grade'].includes(name)) return refreshValue();
@@ -147,6 +165,51 @@ function openCard(code, lang, existing, preset) {
   draw();
   if (!dlg.open) dlg.showModal();
   dlg.scrollTop = 0;
+  // ze zdjęcia próbujemy rozpoznać, która to wersja (alt art itp.)
+  if (shot && !existing && card.v[it.lang].length > 1) recognise(shot, code, it.lang, card.v[it.lang]).then(result => {
+    scores = result;
+    const suffix = result && bestVersion(result);
+    if (suffix == null || touched || !dlg.open) return;
+    it.suffix = suffix; it.cm = defaultOffer(offersFor(PRICES, code, it.lang), suffix); found = true; draw();
+  });
+}
+
+/* ---------- rozpoznawanie wersji po obrazku ---------- */
+const SW = 24, SH = 34;
+function signature(source, x, y, w, h) {
+  const c = document.createElement('canvas');
+  c.width = SW; c.height = SH;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(source, x + w * 0.06, y + h * 0.06, w * 0.88, h * 0.7, 0, 0, SW, SH); // sama grafika, bez ramki i opisu
+  return normalise(g.getImageData(0, 0, SW, SH).data);
+}
+const loadImage = src => new Promise((resolve, reject) => {
+  const i = new Image();
+  i.crossOrigin = 'anonymous'; i.referrerPolicy = 'no-referrer';
+  i.onload = () => resolve(i); i.onerror = reject; i.src = src;
+});
+async function recognise(shot, code, lang, variants) {
+  // kilka przesunięć i skal, bo karta rzadko leży idealnie w ramce
+  const views = [];
+  for (const s of [0.86, 0.93, 1, 1.08]) for (const dx of [-0.05, 0, 0.05]) for (const dy of [-0.05, 0, 0.05]) {
+    const w = shot.width * s, h = shot.height * s;
+    views.push(signature(shot, (shot.width - w) / 2 + dx * shot.width, (shot.height - h) / 2 + dy * shot.height, w, h));
+  }
+  const scores = await Promise.all(variants.map(async ([suffix]) => {
+    try {
+      const i = await loadImage(imgUrl(code, lang, suffix) + '&cmp=1');
+      const ref = signature(i, 0, 0, i.width, i.height);
+      return { suffix, score: Math.max(...views.map(v => similarity(v, ref))) };
+    } catch { return { suffix, score: -1 }; }
+  }));
+  return scores.every(s => s.score >= -0.5) ? scores : null;
+}
+function snap(source, x, y, w, h) {
+  const c = document.createElement('canvas');
+  c.width = 300; c.height = 419;
+  c.getContext('2d').drawImage(source, x, y, w, h, 0, 0, 300, 419);
+  return c;
 }
 
 // nie przerysowujemy ekranu skanera, bo zgubiłby obraz z aparatu
@@ -240,10 +303,12 @@ async function scanLoop() {
       const ox = (box.width - video.videoWidth * k) / 2, oy = (box.height - video.videoHeight * k) / 2;
       const passes = [0, 1, 2].map(i => PASSES[(turn * 3 + i) % PASSES.length]);
       turn++;
-      const code = await readCode(video, (frame.left - box.left - ox) / k, (frame.top - box.top - oy) / k, frame.width / k, frame.height / k, passes);
+      const area = [(frame.left - box.left - ox) / k, (frame.top - box.top - oy) / k, frame.width / k, frame.height / k];
+      const shot = snap(video, ...area);
+      const code = await readCode(video, ...area, passes);
       if (code && stream && !$('#sheet').open && (code !== last || Date.now() - lastAt > 4000)) {
         navigator.vibrate?.(60);
-        openCard(code, state.lang);
+        openCard(code, state.lang, undefined, undefined, shot);
         await new Promise(r => $('#sheet').addEventListener('close', r, { once: true }));
         last = code; lastAt = Date.now();
       }
@@ -263,25 +328,27 @@ async function fromPhoto(file) {
       let h = bmp.height * s, w = h * 63 / 88;
       if (w > bmp.width * s) { w = bmp.width * s; h = w * 88 / 63; }
       const code = await readCode(bmp, (bmp.width - w) / 2, (bmp.height - h) / 2, w, h);
-      if (code) { status(''); return openCard(code, state.lang); }
+      if (code) { status(''); return openCard(code, state.lang, undefined, undefined, snap(bmp, (bmp.width - w) / 2, (bmp.height - h) / 2, w, h)); }
     }
     status('Nie odczytałem numeru. Spróbuj bliżej i bez odblasków albo użyj „Szukaj”.');
   } catch (err) { status('Nie udało się odczytać zdjęcia: ' + err.message); }
 }
 
 /* ---------- widoki ---------- */
-let limit = 40, setName = '';
+let limit = 40, setName = '', reprints = false;
 function setView() {
   const { rows: all, otherLang } = setPulls(DB, PRICES, state.lang, setName);
   // groszówki pomijamy; numery pozycji (data-pull) zostają zgodne, bo lista jest posortowana od najdroższej
-  const rows = all.filter(r => r.p != null && r.p * PRICES.rate >= state.minPrice);
+  const rows = all.map((r, i) => ({ ...r, i })).filter(r => r.p != null && r.p * PRICES.rate >= state.minPrice && (reprints || !isReprint(setName, r.code)))
+    .sort((a, b) => b.p - a.p);
   if (all.length && !rows.length) return `<p class="hint">Nic w ${esc(setName)} nie kosztuje co najmniej ${zl(state.minPrice)}.</p>`;
   if (!rows.length) return '<p class="hint">Cardmarket nie ma jeszcze cen dla tego dodatku.</p>';
   const owned = new Set(state.items.filter(i => i.lang === state.lang).map(i => i.cm));
   return `${otherLang ? '<p class="warn">Brak osobnych cen dla tego języka, pokazuję ceny drugiej wersji.</p>' : ''}
-    <p class="hint">Ranking wg wartości · ${rows.length} kart od ${state.minPrice} zł</p>` +
-    rows.slice(0, limit).map((r, n) => `<button class="row rank r${n + 1}" data-pull="${n}"><i>${n + 1}</i>${img(r.code, state.lang, r.suffix)}
-      <span><b>${esc(nameOf(r.code, state.lang))}</b><small>${r.code}${r.v ? ' · V.' + r.v : ''}${r.sure ? '' : ' · obrazek poglądowy'}${owned.has(r.id) ? ' · ✓ masz' : ''}</small></span>
+    <p class="hint">Ranking wg wartości · ${rows.length} kart od ${state.minPrice} zł</p>
+    <button class="btn" data-reprints>${reprints ? 'Ukryj karty z innych dodatków' : 'Pokaż też przedruki z innych dodatków'}</button>` +
+    rows.slice(0, limit).map((r, n) => `<button class="row rank r${n + 1}" data-pull="${r.i}"><i>${n + 1}</i>${img(r.code, state.lang, r.suffix)}
+      <span><b>${esc(nameOf(r.code, state.lang))}</b><small>${r.code}${isReprint(setName, r.code) ? ' · przedruk z ' + r.code.split('-')[0] : ''}${r.source ? ' · cena TCGplayer' : ''}${r.v ? ' · V.' + r.v : ''}${r.sure ? '' : ' · wersja niepewna'}${owned.has(r.id) ? ' · ✓ masz' : ''}</small></span>
       <em>${zl(r.p * PRICES.rate)}</em></button>`).join('') +
     (rows.length > limit ? '<button class="btn" data-more>Pokaż więcej</button>' : '') +
     '<p class="hint">To ceny, a nie szanse na wylosowanie.</p>';
@@ -372,6 +439,7 @@ document.addEventListener('click', e => {
   else if (d.range) { range = Number(d.range); render(); }
   else if ('more' in d) { limit += 40; $('#results').innerHTML = results(); }
   else if (d.pull) { const r = setPulls(DB, PRICES, state.lang, setName).rows[d.pull]; openCard(r.code, state.lang, undefined, { suffix: r.suffix, cm: r.id }); }
+  else if ('reprints' in d) { reprints = !reprints; limit = 40; render(); }
   else if (d.code) openCard(d.code, state.lang);
   else if (d.key) { const i = state.items.find(x => x.key === d.key); openCard(i.code, i.lang, i); }
   else if ('export' in d) {
@@ -404,6 +472,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { sto
 try {
   [DB, PRICES] = await Promise.all(['data/cards.json', 'data/prices.json'].map(u => fetch(u).then(r => { if (!r.ok) throw new Error(u); return r.json(); })));
   match = makeMatcher(Object.keys(DB.cards));
+  const mapped = Object.values(PRICES.codes).some(list => list.some(o => o.s !== undefined));
+  if (mapped && state.fixed !== 1) { repairItems(state.items, PRICES); state.fixed = 1; }
   save();
   render();
   navigator.storage?.persist?.();
